@@ -15,13 +15,13 @@ internal static class ActivityTool
 
     public static List<Activity> GetAllActivity()
     {
-        _ActivityList = _ActivityList.Where(x => x != null).ToList();
+        _ActivityList = _ActivityList.Where(x => x != null && !x.IsDestroyed).ToList();
         return _ActivityList;
     }
 
     static Activity GetTopActivity()
     {
-        var top = GetAllActivity().Where(item => item.IsDestroyed == false).LastOrDefault();
+        var top = GetAllActivity().Where(item => !item.IsFinishing).LastOrDefault();
         Console.WriteLine("OnGetTop: " + top);
         return top;
     }

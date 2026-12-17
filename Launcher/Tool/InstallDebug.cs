@@ -17,6 +17,7 @@ internal static class InstallDebug
 {
     const int MaxLines = 150;
     const long MaxFileBytes = 64 * 1024;
+    static readonly object _lock = new();
     static readonly List<string> Lines = new();
     static bool _loaded;
 
@@ -24,21 +25,24 @@ internal static class InstallDebug
 
     public static void Log(string message)
     {
-        if (_loaded is false)
-            LoadFromDisk();
-
         var line = $"{DateTime.Now:HH:mm:ss.fff} {message}";
-        Lines.Add(line);
-        if (Lines.Count > MaxLines)
-            Lines.RemoveAt(0);
-        Console.WriteLine("[install-debug] " + line);
+        lock (_lock)
+        {
+            if (_loaded is false)
+                LoadFromDiskLocked();
 
-        try { File.AppendAllText(LogFilePath, line + "\n"); }
-        catch (Exception) { }
+            Lines.Add(line);
+            if (Lines.Count > MaxLines)
+                Lines.RemoveAt(0);
+
+            try { File.AppendAllText(LogFilePath, line + "\n"); }
+            catch (Exception) { }
+        }
+        Console.WriteLine("[install-debug] " + line);
     }
 
     /// <summary>โหลด trace ของ session ก่อน ๆ จากไฟล์ (เรียกครั้งแรกที่ใช้)</summary>
-    static void LoadFromDisk()
+    static void LoadFromDiskLocked()
     {
         _loaded = true;
         try
@@ -62,16 +66,20 @@ internal static class InstallDebug
     /// <summary>โชว์ trace ที่เก็บไว้ (ไม่ล้าง — กด Copy ส่งกลับมาได้)</summary>
     public static void ShowDialog(string title = "Install Debug")
     {
-        if (_loaded is false)
-            LoadFromDisk();
+        string text;
+        lock (_lock)
+        {
+            if (_loaded is false)
+                LoadFromDiskLocked();
 
-        var text = Lines.Count == 0
-            ? "(no log yet)"
-            : string.Join("\n", Enumerable.Reverse(Lines));
+            text = Lines.Count == 0
+                ? "(no log yet)"
+                : string.Join("\n", Enumerable.Reverse(Lines));
+        }
         TaskTool.RunMainThread(() =>
         {
             var activity = LauncherActivity.Instance ?? ActivityTool.CurrentActivity;
-            if (activity is null || activity.IsFinishing)
+            if (activity is null || activity.IsFinishing || activity.IsDestroyed)
                 return;
 
             try

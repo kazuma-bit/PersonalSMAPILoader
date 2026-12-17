@@ -2,6 +2,8 @@ using Android.App;
 using Launcher.Tool;
 using Launcher.UI;
 using System;
+using System.Runtime.ExceptionServices;
+using System.Threading;
 using System.Threading.Tasks;
 using Xamarin.Essentials;
 
@@ -71,24 +73,32 @@ internal static class TaskTool
 
     public static void RunMainThread(Action func)
     {
-        bool doneMainThread = false;
-        if (MainThread.IsMainThread == false)
-        {
-            MainThread.BeginInvokeOnMainThread(() =>
-            {
-                func();
-                doneMainThread = true;
-            });
-        }
-        else
+        if (MainThread.IsMainThread)
         {
             func();
-            doneMainThread = true;
+            return;
         }
 
-        while (!doneMainThread)
+        using var done = new ManualResetEventSlim(false);
+        ExceptionDispatchInfo captured = null;
+        MainThread.BeginInvokeOnMainThread(() =>
         {
-        }
+            try
+            {
+                func();
+            }
+            catch (Exception ex)
+            {
+                captured = ExceptionDispatchInfo.Capture(ex);
+            }
+            finally
+            {
+                done.Set();
+            }
+        });
+
+        done.Wait();
+        captured?.Throw();
     }
 
     public static void NewLine(string msg)

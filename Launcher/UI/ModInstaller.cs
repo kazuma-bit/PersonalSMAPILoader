@@ -12,55 +12,6 @@ namespace Launcher.UI;
 internal static class ModInstaller
 {
     public static string ModsDirPath = Path.Combine(FileTool.ExternalFilesDir, "Mods");
-    public static Version GetMinGameVersion(JObject manifest)
-    {
-        try
-        {
-            return new Version(manifest["MinimumGameVersion"].ToString());
-        }
-        catch
-        {
-            return null;
-        }
-    }
-    public static Version GetMinSMAPIVersion(JObject manifest)
-    {
-        try
-        {
-            return new Version(manifest["MinimumApiVersion"].ToString());
-        }
-        catch
-        {
-            return null;
-        }
-    }
-    public static bool AssertModISupport(JObject manifest)
-    {
-        if (SMAPIInstaller.IsInstalled is false)
-        {
-            ToastNotifyTool.Notify("Can't check mod, please install SMAPI first!!");
-            return false;
-        }
-
-        //must be 1.6++
-        var minGameVersion = GetMinGameVersion(manifest);
-        if (minGameVersion != null && minGameVersion < new Version(1, 6, 0))
-        {
-            ToastNotifyTool.Notify("Not support for game version 1.6");
-            return false;
-        }
-
-        //check smapi must be 4.0.00++
-        var minSMAPIVersion = GetMinSMAPIVersion(manifest);
-        if (minSMAPIVersion != null & minSMAPIVersion < new Version(4, 0, 0))
-        {
-            ToastNotifyTool.Notify("Not support for game version 1.6");
-            return false;
-        }
-
-        bool isContentPack = manifest.ContainsKey("ContentPackFor");
-        return true;
-    }
 
     public static async void OnClickInstallMod(Action OnInstalledCallback = null)
     {
@@ -100,6 +51,7 @@ internal static class ModInstaller
         TaskTool.SetTitle("Installing Mods");
         var results = new List<ModInstallResult>();
         var failures = new List<string>();
+        var installedById = BuildInstalledModIndex();
 
         for (int i = 0; i < files.Count; i++)
         {
@@ -111,7 +63,7 @@ internal static class ModInstaller
 
             try
             {
-                results.Add(InstallModFile(file));
+                results.Add(InstallModFile(file, installedById));
                 InstallDebug.Log($"install: installed {fileName}");
             }
             catch (Exception ex)
@@ -123,7 +75,14 @@ internal static class ModInstaller
             finally
             {
                 // ไฟล์เป็นสำเนาใน cache ที่ picker สร้างไว้ ใช้เสร็จแล้วลบได้
-                try { File.Delete(file); } catch (Exception) { }
+                try
+                {
+                    File.Delete(file);
+                    var parent = Path.GetDirectoryName(file);
+                    if (!string.IsNullOrEmpty(parent) && !Directory.EnumerateFileSystemEntries(parent).Any())
+                        Directory.Delete(parent);
+                }
+                catch (Exception) { }
             }
         }
 
@@ -138,13 +97,15 @@ internal static class ModInstaller
         TaskTool.CloseBusyDialog();
         TaskTool.RunMainThread(() =>
         {
-            new ModInstallResultDialog(LauncherActivity.Instance, results, failures).Show();
+            var activity = LauncherActivity.Instance ?? ActivityTool.CurrentActivity;
+            if (activity is not null && !activity.IsFinishing && !activity.IsDestroyed)
+                new ModInstallResultDialog(activity, results, failures).Show();
             onInstalledCallback?.Invoke();
         });
     }
 
     /// <summary>แตก archive ลง cache ก่อน เพื่อรู้ชื่อโฟลเดอร์จริงและ UniqueID แล้วค่อยวางลง Mods</summary>
-    static ModInstallResult InstallModFile(string filePath)
+    static ModInstallResult InstallModFile(string filePath, Dictionary<string, string> installedById)
     {
         var ext = Path.GetExtension(filePath).ToLowerInvariant();
         if (ext is not (".rar" or ".zip"))
@@ -169,45 +130,58 @@ internal static class ModInstaller
             var archiveName = Path.GetFileNameWithoutExtension(filePath);
             var result = new ModInstallResult { ZipFileName = Path.GetFileName(filePath) };
             foreach (var manifestFile in manifestFiles)
-                result.Mods.Add(InstallStagedMod(manifestFile, staging, archiveName));
+                result.Mods.Add(InstallStagedMod(manifestFile, staging, archiveName, installedById));
 
             return result;
         }
         finally
         {
-            Directory.Delete(staging, true);
+            try
+            {
+                if (Directory.Exists(staging))
+                    Directory.Delete(staging, true);
+            }
+            catch (Exception) { }
         }
     }
 
     /// <summary>วางม็อดจาก staging ลง Mods: ถ้ามี UniqueID เดิมอยู่แล้ว (รวมตัวที่ disable ซึ่งมี "." นำหน้า) เขียนทับโฟลเดอร์เดิม</summary>
-    static (string Name, string Version) InstallStagedMod(string manifestFile, string staging, string archiveName)
+    static (string Name, string Version) InstallStagedMod(
+        string manifestFile, string staging, string archiveName, Dictionary<string, string> installedById)
     {
         var modDir = Path.GetDirectoryName(manifestFile);
         // manifest อยู่รากของ archive: ไม่มีชื่อโฟลเดอร์ ใช้ชื่อ archive แทน
         var folderName = modDir == staging ? archiveName : Path.GetFileName(modDir);
 
         var manifest = JObject.Parse(File.ReadAllText(manifestFile));
-        var target = FindInstalledModFolder(manifest["UniqueID"]?.ToString())
-            ?? Path.Combine(ModsDirPath, folderName);
+        var uniqueId = manifest["UniqueID"]?.ToString();
+        string target = null;
+        if (!string.IsNullOrEmpty(uniqueId))
+            installedById.TryGetValue(uniqueId, out target);
+        target ??= Path.Combine(ModsDirPath, folderName);
+
         FileTool.CopyDirectory(modDir, target);
+        if (!string.IsNullOrEmpty(uniqueId))
+            installedById[uniqueId] = target;
 
         return (
             manifest["Name"]?.ToString() ?? "(unknown)",
             manifest["Version"]?.ToString() ?? "?");
     }
 
-    /// <summary>หา folder ม็อดที่มี UniqueID ตรงกัน (ค้นทั้ง Mods และ folder ที่ disable แล้ว)</summary>
-    static string FindInstalledModFolder(string uniqueId)
+    /// <summary>สร้างดัชนี UniqueID -> folder ของม็อดที่ติดตั้งไว้ทั้งหมดครั้งเดียวต่อรอบการติดตั้ง</summary>
+    static Dictionary<string, string> BuildInstalledModIndex()
     {
-        if (string.IsNullOrEmpty(uniqueId))
-            return null;
-
+        var index = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
         var manifestFiles = new List<string>();
         ModTool.FindManifestFile(ModsDirPath, manifestFiles);
-        var manifestFile = manifestFiles.FirstOrDefault(file =>
-            string.Equals(ReadUniqueId(file), uniqueId, StringComparison.OrdinalIgnoreCase));
-
-        return manifestFile is null ? null : Path.GetDirectoryName(manifestFile);
+        foreach (var file in manifestFiles)
+        {
+            var id = ReadUniqueId(file);
+            if (!string.IsNullOrEmpty(id) && !index.ContainsKey(id))
+                index[id] = Path.GetDirectoryName(file);
+        }
+        return index;
     }
 
     static string ReadUniqueId(string manifestFile)
@@ -238,12 +212,8 @@ internal static class ModInstaller
             if (cleaupParentFolder)
             {
                 var parentDir = Directory.GetParent(folderPath).FullName;
-                if (parentDir != ModsDirPath)
-                {
-                    var dirs = Directory.GetDirectories(parentDir);
-                    if (dirs.Length == 0)
-                        Directory.Delete(parentDir, true);
-                }
+                if (parentDir != ModsDirPath && !Directory.EnumerateFileSystemEntries(parentDir).Any())
+                    Directory.Delete(parentDir, true);
             }
 
             return true;
@@ -252,7 +222,7 @@ internal static class ModInstaller
         {
             Console.WriteLine(ex);
             ErrorDialogTool.Show(ex);
-            return true;
+            return false;
         }
     }
 }

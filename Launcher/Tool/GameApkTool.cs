@@ -22,7 +22,17 @@ internal static class GameApkTool
     //init at first SDK
     static GameApkTool()
     {
+        Refresh();
+    }
+
+    public static void Refresh()
+    {
         Console.WriteLine("Initialize Stardew Apk Tool");
+        _currentPackageInfo = null;
+        IsGameFromGalaxyStore = false;
+        IsGameFromPlayStore = false;
+        IsSplitContent = false;
+
         var playStore = ApkTool.GetPackageInfo(GamePlayStorePackageName);
         var samsung = ApkTool.GetPackageInfo(GameGalaxyStorePackageName);
 
@@ -43,7 +53,7 @@ internal static class GameApkTool
         if (_currentPackageInfo != null)
         {
             var splitApks = _currentPackageInfo.ApplicationInfo?.SplitSourceDirs;
-            IsSplitContent = splitApks?.Count > 1;
+            IsSplitContent = splitApks?.Count > 0;
         }
     }
 

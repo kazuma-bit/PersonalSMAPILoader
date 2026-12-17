@@ -28,11 +28,15 @@ internal static class ErrorDialogTool
             return;
         }
 
-        new MaterialAlertDialogBuilder(ActivityTool.CurrentActivity)
-            .SetTitle(title)
-            .SetMessage(exception.ToString())
-            .SetPositiveButton(L10nTool.T("OK"), (c, ev) => { })
-            .Show();
+        var activity = ActivityTool.CurrentActivity;
+        if (activity is not null && !activity.IsFinishing && !activity.IsDestroyed)
+        {
+            new MaterialAlertDialogBuilder(activity)
+                .SetTitle(title)
+                .SetMessage(exception.ToString())
+                .SetPositiveButton(L10nTool.T("OK"), (c, ev) => { })
+                .Show();
+        }
 
         Clipboard.SetTextAsync(exception.ToString());
     }

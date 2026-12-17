@@ -15,8 +15,12 @@ internal class DialogTool
         buttonCancelName ??= L10nTool.T("Cancel");
         TaskTool.RunMainThread(() =>
         {
+            var activity = ActivityTool.CurrentActivity;
+            if (activity is null || activity.IsFinishing || activity.IsDestroyed)
+                return;
+
             // MaterialAlertDialogBuilder เพื่อให้ dialog ใช้สีพื้นตามธีม launcher
-            var builder = new MaterialAlertDialogBuilder(ActivityTool.CurrentActivity);
+            var builder = new MaterialAlertDialogBuilder(activity);
             builder.SetPositiveButton(buttonOKName, (sender, e) =>
             {
                 onClickYes?.Invoke();

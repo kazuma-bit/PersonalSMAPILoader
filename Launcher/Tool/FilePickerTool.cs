@@ -24,9 +24,13 @@ internal static class FilePickerTool
 
     static TaskCompletionSource<List<string>> _pending;
     static TaskCompletionSource<Android.Net.Uri> _pendingExport;
+    static int _pendingGeneration;
 
     /// <summary>picker ถูกเปิดอยู่และยังไม่ได้รับ onActivityResult</summary>
     internal static bool HasPending => _pending is not null;
+
+    /// <summary>รหัสรอบของ picker ปัจจุบัน (ใช้เช็คใน OnResume เพื่อกัน timer รอบเก่าชนรอบใหม่)</summary>
+    internal static int PendingGeneration => _pendingGeneration;
 
     static readonly Xamarin.Essentials.FilePickerFileType FileTypeZip = new(
         new Dictionary<Xamarin.Essentials.DevicePlatform, IEnumerable<string>>
@@ -95,6 +99,7 @@ internal static class FilePickerTool
         }
 
         InstallDebug.Log($"pick: start picker ({string.Join(",", mimeTypes)})");
+        _pendingGeneration++;
         _pending = new TaskCompletionSource<List<string>>();
 
         var intent = new Intent(Intent.ActionOpenDocument);
@@ -128,13 +133,31 @@ internal static class FilePickerTool
     public static Task<Android.Net.Uri> PickExportFile(string fileName)
     {
         var activity = Launcher.UI.LauncherActivity.Instance;
+        if (activity is null || activity.IsFinishing || activity.IsDestroyed)
+            return Task.FromResult<Android.Net.Uri>(null);
+
+        if (_pendingExport is not null)
+        {
+            var stale = _pendingExport;
+            _pendingExport = null;
+            stale.TrySetResult(null);
+        }
+
         _pendingExport = new TaskCompletionSource<Android.Net.Uri>();
 
         var intent = new Intent(Intent.ActionCreateDocument);
         intent.AddCategory(Intent.CategoryOpenable);
         intent.SetType("application/zip");
         intent.PutExtra(Intent.ExtraTitle, fileName);
-        activity.StartActivityForResult(intent, ExportRequestCode);
+        try
+        {
+            activity.StartActivityForResult(intent, ExportRequestCode);
+        }
+        catch
+        {
+            _pendingExport = null;
+            throw;
+        }
         return _pendingExport.Task;
     }
 
@@ -146,7 +169,7 @@ internal static class FilePickerTool
             _pendingExport = null;
             if (pendingExport is null)
                 InstallDebug.Log("pick: export result arrived but no pending export");
-            pendingExport?.SetResult(resultCode == Result.Ok ? data?.Data : null);
+            pendingExport?.TrySetResult(resultCode == Result.Ok ? data?.Data : null);
             return;
         }
 
@@ -169,12 +192,12 @@ internal static class FilePickerTool
         if (resultCode != Result.Ok || data is null)
         {
             InstallDebug.Log("pick: cancelled");
-            pending.SetResult([]);
+            pending.TrySetResult([]);
             return;
         }
 
         // คัดลอกไฟล์ mod ได้หลักสิบ-ร้อย MB: ต้องทำนอก main thread ไม่งั้น ANR
-        var context = Launcher.UI.LauncherActivity.Instance;
+        var context = Application.Context;
         _ = Task.Run(() =>
         {
             var uris = new List<Android.Net.Uri>();
@@ -186,7 +209,7 @@ internal static class FilePickerTool
                 for (int i = 0; i < clip.ItemCount; i++)
                 {
                     var uri = clip.GetItemAt(i)?.Uri;
-                    if (uri is not null && uri != data.Data)
+                    if (uri is not null && (data.Data is null || !uri.Equals(data.Data)))
                         uris.Add(uri);
                 }
             }
@@ -213,7 +236,16 @@ internal static class FilePickerTool
             }
 
             // 0 ไฟล์คือผู้ใช้กดยกเลิก แต่ถ้ามี uri แล้วคัดลอกไม่สำเร็จ = ปัญหาจริง ต้องโชว์ log
-            pending.SetResult(uris.Count == 0 || failed == 0 ? files : null);
+            if (uris.Count > 0 && failed > 0)
+            {
+                foreach (var copied in files)
+                    try { File.Delete(copied); } catch { }
+                pending.TrySetResult(null);
+            }
+            else
+            {
+                pending.TrySetResult(files);
+            }
         });
     }
 
@@ -238,12 +270,19 @@ internal static class FilePickerTool
     /// <summary>คัดลอก content uri (SAF) เป็นไฟล์จริงใน cache ให้ ZipFile อ่านได้</summary>
     static string CopyToCache(Context context, Android.Net.Uri uri)
     {
-        var name = GetDisplayName(context, uri);
-        var dir = Path.Combine(context.CacheDir.AbsolutePath, "zip_pick");
+        var rawName = GetDisplayName(context, uri);
+        var name = Path.GetFileName(rawName.Replace('\\', '/'));
+        if (string.IsNullOrWhiteSpace(name) || name is "." or "..")
+            name = "picked.zip";
+
+        var dir = Path.Combine(context.CacheDir.AbsolutePath, "zip_pick", Guid.NewGuid().ToString("N")[..8]);
         Directory.CreateDirectory(dir);
 
-        var path = Path.Combine(dir, name);
         using var input = context.ContentResolver.OpenInputStream(uri);
+        if (input is null)
+            throw new IOException("Unable to open input stream for URI: " + uri);
+
+        var path = Path.Combine(dir, name);
         using var output = File.Create(path);
         input.CopyTo(output);
         return path;

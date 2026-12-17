@@ -179,7 +179,10 @@ internal static class SaveManagerTool
                     name = archiveName;
 
                 name = SanitizeName(name);
-                FileTool.CopyDirectory(saveDir, Path.Combine(savesRoot, name));
+                var targetDir = Path.Combine(savesRoot, name);
+                if (Directory.Exists(targetDir))
+                    Directory.Delete(targetDir, true);
+                FileTool.CopyDirectory(saveDir, targetDir);
                 imported.Add(name);
             }
 
@@ -228,8 +231,14 @@ internal static class SaveManagerTool
         {
             var files = Directory.GetFiles(save.DirectoryPath);
             var saveFilePath = files.FirstOrDefault(f => Path.GetFileName(f) == save.Name)
-                ?? files.FirstOrDefault(f => Path.HasExtension(f) is false
-                    && Path.GetFileName(f) != EmergencySaveFileName);
+                ?? files.FirstOrDefault(f =>
+                {
+                    var fileName = Path.GetFileName(f);
+                    return Path.HasExtension(f) is false
+                        && fileName != EmergencySaveFileName
+                        && fileName != SaveGameInfoFileName
+                        && !fileName.EndsWith("_old", StringComparison.OrdinalIgnoreCase);
+                });
             if (saveFilePath is null)
                 return -1;
 
@@ -317,7 +326,7 @@ internal static class SaveManagerTool
         if (files.Length == 0)
             throw new InvalidDataException("Save folder is empty");
 
-        using var output = Application.Context.ContentResolver.OpenOutputStream(uri);
+        using var output = Application.Context.ContentResolver.OpenOutputStream(uri, "wt");
         if (output is null)
             throw new IOException("Cannot open export destination");
 

@@ -22,76 +22,79 @@ internal static class SMAPIInstaller
     public const string LauncherGitRepoName = "SMAPI-Android-Launcher";
     public const string LauncherGithubRepoUrl = $"https://github.com/{GitOwner}/{SMAPIInstaller.LauncherGitRepoName}";
     public const string NexusModsUrl = "https://nexusmods.com/stardewvalley/mods/44436";
-    public static long GetBuildCode()
+    record SmapiMetadata(DateTime LastWriteUtc, long BuildCode, Version Version, string BuildType);
+    static readonly object _metadataLock = new();
+    static SmapiMetadata _cachedMetadata;
+
+    static SmapiMetadata ReadMetadata()
     {
+        if (IsInstalled is false)
+            return null;
+
+        var path = GetInstallFilePath;
+        var mtime = File.GetLastWriteTimeUtc(path);
+        lock (_metadataLock)
+        {
+            if (_cachedMetadata is not null && _cachedMetadata.LastWriteUtc == mtime)
+                return _cachedMetadata;
+        }
+
+        long buildCode = 0;
+        Version version = new(0, 0, 0, 0);
+        string buildType = "Release";
         try
         {
-            if (IsInstalled is false)
+            using var stream = File.OpenRead(path);
+            using var assembly = Mono.Cecil.AssemblyDefinition.ReadAssembly(stream);
+            var types = assembly.MainModule.Types;
+
+            var androidBuild = types.SingleOrDefault(t => t.FullName == "StardewModdingAPI.Android.AndroidBuildInfo");
+            if (androidBuild is not null)
             {
-                return 0;
+                if (androidBuild.Fields.SingleOrDefault(p => p.Name == "BuildCode")?.Constant is string buildStr
+                    && long.TryParse(buildStr, out var parsedCode))
+                    buildCode = parsedCode;
+
+                // assemblies built before BuildType existed are unverified test builds
+                var typeStr = androidBuild.Fields.SingleOrDefault(p => p.Name == "BuildType")?.Constant as string;
+                buildType = typeStr is "Release" ? "Release" : "Debug";
             }
 
-            using var stream = File.OpenRead(GetInstallFilePath);
-            var assembly = Mono.Cecil.AssemblyDefinition.ReadAssembly(stream);
-            var SMAPIAndroidBuild = assembly.MainModule.Types.Single(t => t.FullName == "StardewModdingAPI.Android.AndroidBuildInfo");
-            string buildString = SMAPIAndroidBuild.Fields.Single(p => p.Name == "BuildCode").Constant as string;
-            return long.Parse(buildString);
+            var constantsType = types.SingleOrDefault(t => t.FullName == "StardewModdingAPI.EarlyConstants");
+            if (constantsType?.Fields.SingleOrDefault(p => p.Name == "RawApiVersionForAndroid")?.Constant is string verStr
+                && Version.TryParse(verStr, out var parsedVer))
+                version = parsedVer;
         }
         catch (Exception ex)
         {
-            //ErrorDialogTool.Show(ex);
-            return 0;
+            Console.WriteLine("Read SMAPI metadata failed: " + ex);
         }
+
+        var meta = new SmapiMetadata(mtime, buildCode, version, buildType);
+        lock (_metadataLock)
+            _cachedMetadata = meta;
+        return meta;
     }
 
-    public static Version GetCurrentVersion()
+    public static void InvalidateCache()
     {
-        try
-        {
-            if (IsInstalled is false)
-            {
-                return new Version(0, 0, 0, 0);
-            }
-
-            using var stream = File.OpenRead(GetInstallFilePath);
-            var assembly = Mono.Cecil.AssemblyDefinition.ReadAssembly(stream);
-            var constantsType = assembly.MainModule.Types.Single(t => t.FullName == "StardewModdingAPI.EarlyConstants");
-            var RawApiVersionForAndroidField = constantsType.Fields.Single(p => p.Name == "RawApiVersionForAndroid");
-            string version = RawApiVersionForAndroidField.Constant as string;
-            return new Version(version);
-        }
-        catch
-        {
-            return new Version(0, 0, 0, 0);
-        }
+        lock (_metadataLock)
+            _cachedMetadata = null;
     }
 
-    public static string GetBuildType()
-    {
-        try
-        {
-            if (IsInstalled is false)
-            {
-                return "Release";
-            }
+    public static long GetBuildCode() => ReadMetadata()?.BuildCode ?? 0;
 
-            using var stream = File.OpenRead(GetInstallFilePath);
-            var assembly = Mono.Cecil.AssemblyDefinition.ReadAssembly(stream);
-            var SMAPIAndroidBuild = assembly.MainModule.Types.Single(t => t.FullName == "StardewModdingAPI.Android.AndroidBuildInfo");
-            // assemblies built before BuildType existed are unverified test builds
-            string buildType = SMAPIAndroidBuild.Fields.SingleOrDefault(p => p.Name == "BuildType")?.Constant as string;
-            return buildType is "Release" ? "Release" : "Debug";
-        }
-        catch
-        {
-            return "Release";
-        }
-    }
+    public static Version GetCurrentVersion() => ReadMetadata()?.Version ?? new Version(0, 0, 0, 0);
+
+    public static string GetBuildType() => ReadMetadata()?.BuildType ?? "Release";
 
     public static string GetCurrentVersionDisplay()
     {
-        string version = GetCurrentVersion().ToString();
-        return GetBuildType() == "Debug" ? $"{version}-Debug" : version;
+        var meta = ReadMetadata();
+        if (meta is null)
+            return "0.0.0.0";
+        string version = meta.Version.ToString();
+        return meta.BuildType == "Debug" ? $"{version}-Debug" : version;
     }
 
     public async static Task<Version?> AsyncGetGitLatestVersion()
@@ -158,7 +161,8 @@ internal static class SMAPIInstaller
                 return;
             }
 
-            InstallSMAPIFromZipFile(pick.FullPath);
+            await Task.Run(() => InstallSMAPIFromZipFile(pick.FullPath));
+            InvalidateCache();
             OnInstalledSMAPI?.Invoke();
 
         }
@@ -179,16 +183,14 @@ internal static class SMAPIInstaller
                 if (FileTool.IsEntryDirectory(entry))
                     continue;
 
-                //remove first dir name
-                //example
-                //from 'SMAPI-4.1.10.2/Hello.dll'
-                //to 'Hello.dll'
+                //remove first dir name if nested (e.g. 'SMAPI-4.1.10.2/Hello.dll' -> 'Hello.dll')
+                string normalized = entry.FullName.Replace('\\', '/');
+                int slashIndex = normalized.IndexOf('/');
+                string newEntryFileName = slashIndex >= 0 ? normalized[(slashIndex + 1)..] : normalized;
+                if (string.IsNullOrEmpty(newEntryFileName))
+                    continue;
 
-                string entryDirName = Path.GetDirectoryName(entry.FullName);
-                string[] directoryNames = entryDirName.Split(Path.DirectorySeparatorChar);
-                var rootDirName = directoryNames[0];
-                var newEntryFileName = entry.FullName.Remove(0, rootDirName.Length + 1);
-                var destExtractFilePath = Path.Combine(stardewDir, newEntryFileName);
+                var destExtractFilePath = FileTool.SafeJoin(stardewDir, newEntryFileName);
                 ZipFileTool.Extract(entry, destExtractFilePath);
             }
         }
@@ -199,6 +201,7 @@ internal static class SMAPIInstaller
         if (IsInstalled is false)
             return;
         File.Delete(GetInstallFilePath);
+        InvalidateCache();
     }
 
     public const string StardewModdingAPIFileName = "StardewModdingAPI.dll";

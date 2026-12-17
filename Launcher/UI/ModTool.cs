@@ -25,7 +25,7 @@ internal static class ModTool
             //assert manifest file invalid path
             if (rootDirPath != ModsDir)
             {
-                if (Path.Exists(manifestFilePath))
+                if (File.Exists(manifestFilePath))
                 {
                     manifestFiles.Add(manifestFilePath);
                     return;

@@ -294,16 +294,23 @@ internal static class L10nTool
     /// <summary>Matches the system language; anything else stays English.</summary>
     static string Detect()
     {
-        var lang = (Java.Util.Locale.Default?.ToString() ?? "").Replace('_', '-');
-        if (lang.StartsWith("zh"))
+        var locale = Java.Util.Locale.Default;
+        if (locale is null)
+            return DefaultCode;
+
+        var language = locale.Language ?? "";
+        if (string.Equals(language, "zh", StringComparison.OrdinalIgnoreCase))
         {
-            return lang.StartsWith("zh-TW") || lang.StartsWith("zh-HK") || lang.StartsWith("zh-MO")
+            var script = locale.Script ?? "";
+            var country = locale.Country ?? "";
+            return string.Equals(script, "Hant", StringComparison.OrdinalIgnoreCase)
+                || country is "TW" or "HK" or "MO"
                 ? "zh-TW"
                 : "zh-CN";
         }
 
         foreach (var (code, _) in Languages)
-            if (lang.StartsWith(code))
+            if (string.Equals(language, code, StringComparison.OrdinalIgnoreCase))
                 return code;
 
         return DefaultCode;

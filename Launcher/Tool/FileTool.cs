@@ -40,7 +40,8 @@ internal static class FileTool
     internal static void MakeSureFilePath(string filePath)
     {
         var dir = Path.GetDirectoryName(filePath);
-        MakeSureDirectory(dir);
+        if (!string.IsNullOrEmpty(dir))
+            MakeSureDirectory(dir);
     }
 
     /// <summary>คัดลอกทับไฟล์เดิม โดยไม่ลบไฟล์ที่ไม่ได้อยู่ใน source (เช่น config ของ mod)</summary>
@@ -69,7 +70,8 @@ internal static class FileTool
     }
 
     //beware don't use entry.Name, it's not works if it dir entry
-    internal static bool IsEntryDirectory(ZipArchiveEntry entry) => entry.FullName.EndsWith("/");
+    internal static bool IsEntryDirectory(ZipArchiveEntry entry) =>
+        entry.FullName.EndsWith("/") || entry.FullName.EndsWith("\\");
     internal static bool IsEntryFile(ZipArchiveEntry entry) => !IsEntryDirectory(entry);
 
     /// <summary>แตก archive (zip/rar) ลงโฟลเดอร์ปลายทาง — SharpCompress รองรับทั้งสองแบบ</summary>
@@ -97,6 +99,9 @@ internal static class FileTool
     /// <summary>กัน path traversal จากชื่อ entry ใน archive ที่ผู้ใช้ pick มา (trust boundary)</summary>
     internal static string SafeJoin(string root, string relativePath)
     {
+        if (string.IsNullOrEmpty(relativePath))
+            throw new InvalidDataException("Unsafe archive entry: empty path");
+
         var rootFull = Path.GetFullPath(root).TrimEnd(Path.DirectorySeparatorChar)
             + Path.DirectorySeparatorChar;
         var dest = Path.GetFullPath(Path.Combine(root, relativePath.Replace('\\', '/')));
@@ -125,8 +130,14 @@ internal static class FileTool
             }
 
             //safe path!!
-            //remove path /storage/emulated/0
-            initDirPath = initDirPath.Replace("/storage/emulated/0/", "");
+            //remove /storage/emulated/<userId>/ prefix
+            const string emulatedPrefix = "/storage/emulated/";
+            if (initDirPath.StartsWith(emulatedPrefix, StringComparison.Ordinal))
+            {
+                int slashIdx = initDirPath.IndexOf('/', emulatedPrefix.Length);
+                if (slashIdx >= 0)
+                    initDirPath = initDirPath[(slashIdx + 1)..];
+            }
             var uriString = $"{BaseDocumentPrimaryPath}%3A{initDirPath.Replace("/", "%2F")}";
             Intent intent = new Intent(Intent.ActionView);
             intent.SetDataAndType(Android.Net.Uri.Parse(uriString), DocumentsContract.Document.MimeTypeDir);

@@ -107,11 +107,11 @@ internal static class SmapiLogTool
         TaskTool.NewLine($"file size: {fileSize:F2}kb");
 
         TaskTool.NewLine("please wait for uploading..");
-        var response = await client.PostHTTPRequestAsync(SmapiLogUrl, new()
+        using var response = await client.PostHTTPRequestAsync(SmapiLogUrl, new()
         {
             { "input", logStringContent }
         });
-        TaskTool.NewLine($"response status code: ${response.StatusCode}");
+        TaskTool.NewLine($"response status code: {response.StatusCode}");
 
         if (response.IsSuccessStatusCode is false)
         {
@@ -119,7 +119,12 @@ internal static class SmapiLogTool
             return;
         }
 
-        var logUrl = response.RequestMessage.RequestUri.ToString();
+        var logUrl = response.RequestMessage?.RequestUri?.ToString();
+        if (string.IsNullOrEmpty(logUrl))
+        {
+            DialogTool.Show("SMAPI Log Parser", "Upload succeeded but no log URL was returned.");
+            return;
+        }
         Preferences.Set(SharedHashPrefKey, logHash);
         Preferences.Set(SharedUrlPrefKey, logUrl);
 
