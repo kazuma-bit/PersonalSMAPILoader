@@ -1,12 +1,7 @@
 ﻿using Android.Content;
-using Android.Graphics;
-using Android.Graphics.Drawables;
-using Android.Util;
 using Android.Views;
 using Android.Widget;
-using Octokit;
 using System;
-using System.Text.RegularExpressions;
 using Xamarin.Essentials;
 
 namespace Launcher.UI;
@@ -14,8 +9,6 @@ namespace Launcher.UI;
 public class SMAPIInfoCard : InfoCard
 {
     const string NexusUrl = "https://www.nexusmods.com/stardewvalley/mods/44436";
-
-    enum UpdateState { Idle, Checking, CanUpdate, Latest }
 
     readonly TextView _currentVersion;
     readonly TextView _gitLatestVersion;
@@ -27,17 +20,12 @@ public class SMAPIInfoCard : InfoCard
     readonly Button _uninstallButton;
     readonly Button _updateButton;
     UpdateState _updateState;
+    int _checkGeneration;
 
     public SMAPIInfoCard(Context context) : base(context)
     {
         _status = AddHeader("SMAPI");
-
-        _newVersionBadge = AddHeaderBadge(_status);
-        _newVersionBadge.Text = L10nTool.T("New Version");
-        _newVersionBadge.SetTextColor(LauncherTheme.Parse(LauncherTheme.TextOnPrimaryHex));
-        if (_newVersionBadge.Background is GradientDrawable badgeBg)
-            badgeBg.SetColor(LauncherTheme.Parse(LauncherTheme.UpdateButtonHex));
-        _newVersionBadge.Visibility = ViewStates.Gone;
+        _newVersionBadge = AddNewVersionBadge(_status);
 
         AddDivider();
 
@@ -83,7 +71,7 @@ public class SMAPIInfoCard : InfoCard
         _currentVersion.Text = SMAPIInstaller.GetCurrentVersionDisplay();
         _gitLatestVersion.Text = "-";
         _buildCode.Text = buildCode.ToString();
-        _buildDate.Text = FormatBuildDate(buildCode);
+        _buildDate.Text = FormatUnixBuildDate(buildCode);
         SetStatus(_status, installed, L10nTool.T("Installed"), L10nTool.T("Missing"));
 
         _installButton.Text = installed ? L10nTool.T("Reinstall") : L10nTool.T("Install");
@@ -91,6 +79,7 @@ public class SMAPIInfoCard : InfoCard
         _uninstallButton.Alpha = installed ? 1f : 0.4f;
 
         // ข้อมูล release เก่าอาจไม่ตรงกับเวอร์ชันที่เพิ่งติดตั้ง ให้เช็คใหม่ก่อนเสมอ
+        _checkGeneration++;
         SetUpdateState(UpdateState.Idle);
         UpdateCheckVisibility();
         if (Connectivity.NetworkAccess == NetworkAccess.Internet)
@@ -105,6 +94,14 @@ public class SMAPIInfoCard : InfoCard
         UpdateCheckVisibility();
     }
 
+    protected override void OnDetachedFromWindow()
+    {
+        _checkGeneration++;
+        if (SMAPIInstaller.OnInstalledSMAPI == Refresh)
+            SMAPIInstaller.OnInstalledSMAPI = null;
+        base.OnDetachedFromWindow();
+    }
+
     /// <summary>ไม่มีเน็ต (wifi/mobile ปิด) = ไม่ต้องแสดงปุ่ม Check Update</summary>
     void UpdateCheckVisibility()
     {
@@ -113,6 +110,7 @@ public class SMAPIInfoCard : InfoCard
 
         if (!online)
         {
+            _checkGeneration++;
             _gitLatestVersion.Text = "-";
             SetUpdateState(UpdateState.Idle);
         }
@@ -122,17 +120,21 @@ public class SMAPIInfoCard : InfoCard
     {
         if (_updateState == UpdateState.CanUpdate)
         {
-            OpenUpdateLink();
+            OpenExternalUrl(NexusUrl);
             return;
         }
 
         if (_updateState != UpdateState.Idle)
             return;
 
+        int generation = ++_checkGeneration;
         SetUpdateState(UpdateState.Checking);
         try
         {
             var latestVersion = await SMAPIInstaller.AsyncGetGitLatestVersion();
+            if (generation != _checkGeneration || !IsAttachedToWindow)
+                return;
+
             if (latestVersion == null)
             {
                 SetUpdateState(UpdateState.Idle);
@@ -146,6 +148,9 @@ public class SMAPIInfoCard : InfoCard
         catch (Exception ex)
         {
             Console.WriteLine("Check SMAPI update failed: " + ex);
+            if (generation != _checkGeneration || !IsAttachedToWindow)
+                return;
+
             SetUpdateState(UpdateState.Idle);
             Toast.MakeText(Context, "Failed to check update", ToastLength.Short)?.Show();
         }
@@ -154,57 +159,7 @@ public class SMAPIInfoCard : InfoCard
     void SetUpdateState(UpdateState state)
     {
         _updateState = state;
-
-        string text, backgroundHex, textHex;
-        bool enabled = true;
-        switch (state)
-        {
-            case UpdateState.Checking:
-                text = L10nTool.T("Checking…");
-                backgroundHex = LauncherTheme.SurfaceVariantHex;
-                textHex = LauncherTheme.TextSecondaryHex;
-                enabled = false;
-                break;
-            case UpdateState.CanUpdate:
-                text = L10nTool.T("Download");
-                backgroundHex = LauncherTheme.UpdateButtonHex;
-                textHex = LauncherTheme.TextOnPrimaryHex;
-                break;
-            case UpdateState.Latest:
-                text = L10nTool.T("Latest");
-                backgroundHex = LauncherTheme.SurfaceVariantHex;
-                textHex = LauncherTheme.TextSecondaryHex;
-                enabled = false;
-                break;
-            default:
-                text = L10nTool.T("Check Update");
-                backgroundHex = LauncherTheme.SurfaceVariantHex;
-                textHex = LauncherTheme.TextPrimaryHex;
-                break;
-        }
-
-        _newVersionBadge.Visibility =
-            state == UpdateState.CanUpdate ? ViewStates.Visible : ViewStates.Gone;
-
-        _updateButton.Text = text;
-        _updateButton.Enabled = enabled;
-        _updateButton.Alpha = enabled ? 1f : 0.6f;
-        _updateButton.SetTextColor(LauncherTheme.Parse(textHex));
-        _updateButton.Background = UI.CreateRippleDrawable(
-            Context, backgroundHex, LauncherTheme.ChipRadiusDp);
-    }
-
-    void OpenUpdateLink()
-    {
-        try
-        {
-            Context.StartActivity(new Intent(
-                Intent.ActionView, Android.Net.Uri.Parse(NexusUrl)));
-        }
-        catch (Exception)
-        {
-            Toast.MakeText(Context, "No app can open this link", ToastLength.Short)?.Show();
-        }
+        ApplyUpdateButtonState(_updateButton, _newVersionBadge, state);
     }
 
     void OnClickUninstall(object sender, EventArgs e)
@@ -217,11 +172,5 @@ public class SMAPIInfoCard : InfoCard
     {
         SMAPIInstaller.OnInstalledSMAPI = Refresh;
         SMAPIInstaller.OnClickInstallSMAPIZip(sender, e);
-    }
-
-    static string FormatBuildDate(long buildCode)
-    {
-        var localTime = DateTimeOffset.FromUnixTimeSeconds(buildCode).ToLocalTime();
-        return $"{localTime:HH:mm:ss dd/MM/yyyy} (d/m/y)";
     }
 }

@@ -14,15 +14,17 @@ namespace Launcher.UI;
 /// <summary>แถว log หนึ่งบรรทัด ใช้ RecyclerView เพื่อไม่ให้ต้องสร้าง TextView หลายพันตัวพร้อมกัน</summary>
 internal sealed class LogEntryAdapter : RecyclerView.Adapter
 {
-    // property ไม่ใช่ field เพราะสีต้องตามธีมที่เปลี่ยนได้ตอนรัน
-    static Color ColorError => LauncherTheme.Parse(LauncherTheme.StatusErrorTextHex);
-    static Color ColorWarn => LauncherTheme.Parse(LauncherTheme.WarningTextHex);
-    static Color ColorInfo => LauncherTheme.Parse(LauncherTheme.TextPrimaryHex);
-    static Color ColorMuted => LauncherTheme.Parse(LauncherTheme.TextSecondaryHex);
-    static Color ColorOther => LauncherTheme.Parse(LauncherTheme.LogContinuationHex);
-    static Color ColorAltRow => LauncherTheme.Parse(LauncherTheme.LogAltRowHex);
+    readonly Color _colorError = LauncherTheme.Parse(LauncherTheme.StatusErrorTextHex);
+    readonly Color _colorWarn = LauncherTheme.Parse(LauncherTheme.WarningTextHex);
+    readonly Color _colorInfo = LauncherTheme.Parse(LauncherTheme.TextPrimaryHex);
+    readonly Color _colorMuted = LauncherTheme.Parse(LauncherTheme.TextSecondaryHex);
+    readonly Color _colorOther = LauncherTheme.Parse(LauncherTheme.LogContinuationHex);
+    readonly Color _colorAltRow = LauncherTheme.Parse(LauncherTheme.LogAltRowHex);
+    readonly Color _colorAccent = LauncherTheme.Parse(LauncherTheme.AccentHex);
+    readonly Color _colorHighlight = LauncherTheme.Parse(LauncherTheme.SelectedCardBackgroundHex);
 
     readonly List<LogEntry> _entries = new();
+    readonly Dictionary<int, (SpannableString Span, List<string> Mods)> _bindCache = new();
     IReadOnlyList<string> _modNames = Array.Empty<string>();
 
     public override int ItemCount => _entries.Count;
@@ -36,12 +38,14 @@ internal sealed class LogEntryAdapter : RecyclerView.Adapter
         var sorted = new List<string>(names);
         sorted.Sort((a, b) => b.Length.CompareTo(a.Length));
         _modNames = sorted;
+        _bindCache.Clear();
     }
 
     public void Submit(IEnumerable<LogEntry> entries)
     {
         _entries.Clear();
         _entries.AddRange(entries);
+        _bindCache.Clear();
         NotifyDataSetChanged();
     }
 
@@ -69,15 +73,21 @@ internal sealed class LogEntryAdapter : RecyclerView.Adapter
     {
         var line = _entries[position];
         var lineHolder = (LineHolder)holder;
-        var linked = BuildLineWithModLinks(line.Text, out var mods);
-        if (linked is not null)
-            lineHolder.Text.SetText(linked, TextView.BufferType.Spannable);
+        if (!_bindCache.TryGetValue(position, out var cached))
+        {
+            var span = BuildLineWithModLinks(line.Text, out var foundMods);
+            cached = (span, foundMods);
+            _bindCache[position] = cached;
+        }
+
+        if (cached.Span is not null)
+            lineHolder.Text.SetText(cached.Span, TextView.BufferType.Spannable);
         else
             lineHolder.Text.Text = line.Text;
         lineHolder.Text.SetTextColor(ColorFor(line.Level));
-        lineHolder.Text.Mods = mods;
+        lineHolder.Text.Mods = cached.Mods;
         // แถวเว้นแถวพื้นอ่อน ๆ เพื่อให้อ่านง่ายว่าแต่ละบรรทัดแยกกัน
-        lineHolder.Text.SetBackgroundColor(position % 2 == 0 ? Color.Transparent : ColorAltRow);
+        lineHolder.Text.SetBackgroundColor(position % 2 == 0 ? Color.Transparent : _colorAltRow);
     }
 
     /// <summary>
@@ -112,8 +122,8 @@ internal sealed class LogEntryAdapter : RecyclerView.Adapter
         if (_modNames.Count == 0 || OnModClick is null)
             return null;
 
-        var covered = new bool[text.Length];
-        var matches = new List<(int Start, string Name)>();
+        bool[] covered = null;
+        List<(int Start, string Name)> matches = null;
 
         foreach (var name in _modNames)
         {
@@ -124,6 +134,7 @@ internal sealed class LogEntryAdapter : RecyclerView.Adapter
             while ((index = text.IndexOf(name, index, StringComparison.OrdinalIgnoreCase)) >= 0)
             {
                 int end = index + name.Length;
+                covered ??= new bool[text.Length];
 
                 bool overlap = false;
                 for (int i = index; i < end; i++)
@@ -143,26 +154,25 @@ internal sealed class LogEntryAdapter : RecyclerView.Adapter
                 for (int i = index; i < end; i++)
                     covered[i] = true;
 
+                matches ??= new List<(int Start, string Name)>();
                 matches.Add((index, name));
                 index = end;
             }
         }
 
-        if (matches.Count == 0)
+        if (matches is null || matches.Count == 0)
             return null;
 
         matches.Sort((a, b) => a.Start.CompareTo(b.Start));
 
-        var accent = LauncherTheme.Parse(LauncherTheme.AccentHex);
-        var highlight = LauncherTheme.Parse(LauncherTheme.SelectedCardBackgroundHex);
         var span = new SpannableString(text);
         mods = new List<string>(matches.Count);
 
         foreach (var (start, name) in matches)
         {
             int end = start + name.Length;
-            span.SetSpan(new ForegroundColorSpan(accent), start, end, SpanTypes.ExclusiveExclusive);
-            span.SetSpan(new BackgroundColorSpan(highlight), start, end, SpanTypes.ExclusiveExclusive);
+            span.SetSpan(new ForegroundColorSpan(_colorAccent), start, end, SpanTypes.ExclusiveExclusive);
+            span.SetSpan(new BackgroundColorSpan(_colorHighlight), start, end, SpanTypes.ExclusiveExclusive);
             span.SetSpan(new StyleSpan(TypefaceStyle.Bold), start, end, SpanTypes.ExclusiveExclusive);
 
             // ชื่อเดียวกันโผล่หลายที่ในบรรทัดเดียว: แสดงใน popup ครั้งเดียว
@@ -173,14 +183,14 @@ internal sealed class LogEntryAdapter : RecyclerView.Adapter
         return span;
     }
 
-    static Color ColorFor(LogEntry.Kind level) => level switch
+    Color ColorFor(LogEntry.Kind level) => level switch
     {
-        LogEntry.Kind.Error => ColorError,
-        LogEntry.Kind.Warn => ColorWarn,
-        LogEntry.Kind.Info => ColorInfo,
-        LogEntry.Kind.Debug => ColorMuted,
-        LogEntry.Kind.Trace => ColorMuted,
-        _ => ColorOther,
+        LogEntry.Kind.Error => _colorError,
+        LogEntry.Kind.Warn => _colorWarn,
+        LogEntry.Kind.Info => _colorInfo,
+        LogEntry.Kind.Debug => _colorMuted,
+        LogEntry.Kind.Trace => _colorMuted,
+        _ => _colorOther,
     };
 
     /// <summary>TextView ที่พกชื่อม็อดของบรรทัดนี้ไว้ (ใช้แทน View.Tag ที่ไม่รอดข้าม binding)</summary>

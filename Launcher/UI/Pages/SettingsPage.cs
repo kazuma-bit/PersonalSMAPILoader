@@ -131,8 +131,6 @@ internal sealed class SettingsPage : LinearLayout
                 rewriteCache["Enabled"] = value;
             });
 
-        RefreshSmapiFields();
-
         body.AddView(new SocialSection(context),
             new LayoutParams(ViewGroup.LayoutParams.MatchParent, ViewGroup.LayoutParams.WrapContent)
             { TopMargin = UI.Dp(context, 16) });

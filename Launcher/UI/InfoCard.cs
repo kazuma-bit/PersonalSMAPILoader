@@ -176,6 +176,79 @@ public abstract class InfoCard : CardView
         return textView;
     }
 
+    protected enum UpdateState { Idle, Checking, CanUpdate, Latest }
+
+    protected TextView AddNewVersionBadge(TextView status)
+    {
+        var badge = AddHeaderBadge(status);
+        badge.Text = L10nTool.T("New Version");
+        badge.SetTextColor(LauncherTheme.Parse(LauncherTheme.TextOnPrimaryHex));
+        if (badge.Background is GradientDrawable badgeBg)
+            badgeBg.SetColor(LauncherTheme.Parse(LauncherTheme.UpdateButtonHex));
+        badge.Visibility = ViewStates.Gone;
+        return badge;
+    }
+
+    protected void ApplyUpdateButtonState(Button button, TextView badge, UpdateState state)
+    {
+        string text, backgroundHex, textHex;
+        bool enabled = true;
+        switch (state)
+        {
+            case UpdateState.Checking:
+                text = L10nTool.T("Checking…");
+                backgroundHex = LauncherTheme.SurfaceVariantHex;
+                textHex = LauncherTheme.TextSecondaryHex;
+                enabled = false;
+                break;
+            case UpdateState.CanUpdate:
+                text = L10nTool.T("Download");
+                backgroundHex = LauncherTheme.UpdateButtonHex;
+                textHex = LauncherTheme.TextOnPrimaryHex;
+                break;
+            case UpdateState.Latest:
+                text = L10nTool.T("Latest");
+                backgroundHex = LauncherTheme.SurfaceVariantHex;
+                textHex = LauncherTheme.TextSecondaryHex;
+                enabled = false;
+                break;
+            default:
+                text = L10nTool.T("Check Update");
+                backgroundHex = LauncherTheme.SurfaceVariantHex;
+                textHex = LauncherTheme.TextPrimaryHex;
+                break;
+        }
+
+        badge.Visibility = state == UpdateState.CanUpdate ? ViewStates.Visible : ViewStates.Gone;
+
+        button.Text = text;
+        button.Enabled = enabled;
+        button.Alpha = enabled ? 1f : 0.6f;
+        button.SetTextColor(LauncherTheme.Parse(textHex));
+        button.Background = UI.CreateRippleDrawable(
+            Context, backgroundHex, LauncherTheme.ChipRadiusDp);
+    }
+
+    protected void OpenExternalUrl(string url)
+    {
+        try
+        {
+            Context.StartActivity(new Intent(Intent.ActionView, Android.Net.Uri.Parse(url)));
+        }
+        catch (Exception)
+        {
+            Toast.MakeText(Context, "No app can open this link", ToastLength.Short)?.Show();
+        }
+    }
+
+    protected static string FormatUnixBuildDate(long unixSeconds)
+    {
+        if (unixSeconds <= 0)
+            return "-";
+        var localTime = DateTimeOffset.FromUnixTimeSeconds(unixSeconds).ToLocalTime();
+        return $"{localTime:HH:mm:ss dd/MM/yyyy} (d/m/y)";
+    }
+
     static TextView CreateStatusBadge(Context context)
     {
         var status = new TextView(context);

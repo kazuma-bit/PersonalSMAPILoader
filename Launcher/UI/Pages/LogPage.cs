@@ -10,6 +10,7 @@ using Launcher.Tool;
 using System;
 using System.Collections.Generic;
 using System.IO;
+using System.Threading.Tasks;
 using Xamarin.Essentials;
 
 namespace Launcher.UI.Pages;
@@ -49,8 +50,12 @@ internal sealed class LogPage : LinearLayout
     readonly PagerBar _pager;
     readonly RecyclerScrollBar _scrollBar;
 
+    enum EmptyReason { None, NotFound, EmptyFile, ReadError }
+
     int _filterMask;
     int _page;
+    int _reloadGen;
+    EmptyReason _emptyReason;
     string _emptyDetailText = "";
 
     public LogPage(Context context) : base(context)
@@ -153,8 +158,12 @@ internal sealed class LogPage : LinearLayout
         AddView(_pager, new LayoutParams(
             ViewGroup.LayoutParams.MatchParent,
             ViewGroup.LayoutParams.WrapContent));
+    }
 
-        Reload();
+    protected override void OnDetachedFromWindow()
+    {
+        _reloadGen++;
+        base.OnDetachedFromWindow();
     }
 
     // ===== Filter =====
@@ -304,11 +313,11 @@ internal sealed class LogPage : LinearLayout
 
     // ===== Load / render =====
 
-    /// <summary>อ่าน log ใหม่จากดิสก์ (เรียกซ้ำได้ทุกครั้งที่เปิดหน้านี้)</summary>
+    /// <summary>อ่าน log ใหม่จากดิสก์บน background thread (เรียกซ้ำได้ทุกครั้งที่เปิดหน้านี้)</summary>
     public void Reload()
     {
-        _adapter.SetModNames(
-            (Context as LauncherActivity)?.InstalledModNames ?? Array.Empty<string>());
+        int gen = ++_reloadGen;
+        var initialModNames = (Context as LauncherActivity)?.InstalledModNames ?? Array.Empty<string>();
 
         // จำบรรทัดที่กำลังอ่านอยู่ กลับมาแล้วจะได้ไม่เด้งไปบนสุด/หน้าแรก
         int savedPosition = 0;
@@ -321,39 +330,96 @@ internal sealed class LogPage : LinearLayout
         }
 
         string path = SmapiLogTool.GetLogFilePath();
-        _allLines.Clear();
-        _emptyDetailText = "";
-
-        if (File.Exists(path) is false)
+        Task.Run(() =>
         {
-            _metaText.Text = "No SMAPI log found";
-            _emptyDetailText = path;
-            _page = 0;
-            RefreshView(scrollToTop: false);
-            return;
+            var modNames = initialModNames;
+            if (modNames.Count == 0)
+                modNames = ReadInstalledModNamesFromDisk();
+
+            if (File.Exists(path) is false)
+            {
+                ApplyReloadResult(gen, modNames, null, "No SMAPI log found",
+                    EmptyReason.NotFound, path, savedPosition, savedOffset);
+                return;
+            }
+
+            try
+            {
+                var ring = new Queue<string>(MaxLines);
+                int totalLines = 0;
+                foreach (var rawLine in File.ReadLines(path))
+                {
+                    totalLines++;
+                    if (ring.Count == MaxLines)
+                        ring.Dequeue();
+                    ring.Enqueue(rawLine);
+                }
+
+                var parsed = new List<LogEntry>(ring.Count);
+                foreach (var rawLine in ring)
+                    parsed.Add(LogEntry.Parse(rawLine));
+
+                var info = new FileInfo(path);
+                string meta = $"{totalLines:N0} lines · {info.Length / 1024f:F1} KB · {info.LastWriteTime:dd/MM/yyyy HH:mm}";
+                if (totalLines > MaxLines)
+                    meta += $" · last {MaxLines:N0}";
+
+                var reason = parsed.Count == 0 ? EmptyReason.EmptyFile : EmptyReason.None;
+                ApplyReloadResult(gen, modNames, parsed, meta, reason, "", savedPosition, savedOffset);
+            }
+            catch (Exception ex)
+            {
+                ApplyReloadResult(gen, modNames, null, "Failed to read log",
+                    EmptyReason.ReadError, ex.Message, savedPosition, savedOffset);
+            }
+        });
+    }
+
+    static IReadOnlyList<string> ReadInstalledModNamesFromDisk()
+    {
+        var manifestFiles = new List<string>();
+        ModTool.FindManifestFile(ModTool.ModsDir, manifestFiles);
+        if (manifestFiles.Count == 0)
+            return Array.Empty<string>();
+
+        var names = new List<string>(manifestFiles.Count);
+        foreach (var file in manifestFiles)
+        {
+            try
+            {
+                var name = Newtonsoft.Json.Linq.JObject.Parse(File.ReadAllText(file))["Name"]?.ToString();
+                if (!string.IsNullOrEmpty(name))
+                    names.Add(name);
+            }
+            catch (Exception) { }
         }
+        return names;
+    }
 
-        try
+    void ApplyReloadResult(int gen, IReadOnlyList<string> modNames, List<LogEntry> parsed,
+        string meta, EmptyReason reason, string detail, int savedPosition, int savedOffset)
+    {
+        MainThread.BeginInvokeOnMainThread(() =>
         {
-            string[] rawLines = File.ReadAllLines(path);
-            int start = Math.Max(0, rawLines.Length - MaxLines);
-            for (int i = start; i < rawLines.Length; i++)
-                _allLines.Add(LogEntry.Parse(rawLines[i]));
+            if (gen != _reloadGen || !IsAttachedToWindow)
+                return;
 
-            var info = new FileInfo(path);
-            string meta = $"{rawLines.Length:N0} lines · {info.Length / 1024f:F1} KB · {info.LastWriteTime:dd/MM/yyyy HH:mm}";
-            if (start > 0)
-                meta += $" · last {MaxLines:N0}";
+            _adapter.SetModNames(modNames);
+            _allLines.Clear();
+            if (parsed is not null)
+                _allLines.AddRange(parsed);
+
             _metaText.Text = meta;
-        }
-        catch (Exception ex)
-        {
-            _metaText.Text = "Failed to read log";
-            _emptyDetailText = ex.Message;
-        }
+            _emptyReason = reason;
+            _emptyDetailText = detail;
 
-        RefreshView(scrollToTop: false);
-        RestoreScroll(savedPosition, savedOffset);
+            if (reason == EmptyReason.NotFound)
+                _page = 0;
+
+            RefreshView(scrollToTop: false);
+            if (reason == EmptyReason.None)
+                RestoreScroll(savedPosition, savedOffset);
+        });
     }
 
     /// <summary>คืนตำแหน่ง scroll ของหน้าเดิมหลัง reload เนื้อหา</summary>
@@ -430,10 +496,15 @@ internal sealed class LogPage : LinearLayout
     {
         if (_allLines.Count == 0)
         {
-            _emptyTitle.Text = _emptyDetailText.StartsWith("/")
-                ? "No log file yet."
-                : "Failed to read log";
-            _emptyHint.Text = "Launch the game once to generate a log.";
+            _emptyTitle.Text = _emptyReason switch
+            {
+                EmptyReason.NotFound => "No log file yet.",
+                EmptyReason.EmptyFile => "Log file is empty.",
+                _ => "Failed to read log",
+            };
+            _emptyHint.Text = _emptyReason == EmptyReason.ReadError
+                ? "Check storage permissions or try reloading."
+                : "Launch the game once to generate a log.";
             _emptyDetail.Text = _emptyDetailText;
             return;
         }

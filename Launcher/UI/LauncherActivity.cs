@@ -28,7 +28,8 @@ namespace Launcher.UI;
     Theme = "@style/Theme.SMAPILauncher",
     AlwaysRetainTaskState = true,
     LaunchMode = LaunchMode.SingleInstance,
-    ScreenOrientation = ScreenOrientation.FullSensor
+    ScreenOrientation = ScreenOrientation.FullSensor,
+    ConfigurationChanges = ConfigChanges.Orientation | ConfigChanges.ScreenSize | ConfigChanges.ScreenLayout
 )]
 public class LauncherActivity : AppCompatActivity
 {
@@ -55,7 +56,8 @@ public class LauncherActivity : AppCompatActivity
         L10nTool.Init();
 
         //assert
-        AssertRequirement();
+        if (!AssertRequirement())
+            return;
 
         //ready
         LauncherTheme.Load();
@@ -94,28 +96,45 @@ public class LauncherActivity : AppCompatActivity
     }
 #endif
 
+    private bool _paused;
+
+    protected override void OnPause()
+    {
+        _paused = true;
+        base.OnPause();
+    }
+
     protected override void OnDestroy()
     {
         InstallDebug.Log("app: onDestroy");
 #if DEBUG
         UnregisterMcpReceiver();
 #endif
+        if (ReferenceEquals(Instance, this))
+            Instance = null;
         base.OnDestroy();
     }
 
     protected override void OnResume()
     {
+        _paused = false;
         base.OnResume();
         InstallDebug.Log("app: onResume");
+
+        GameApkTool.Refresh();
+        _homePage?.Refresh();
 
         if (FilePickerTool.HasPending is false)
             return;
 
+        int pendingGen = FilePickerTool.PendingGeneration;
         // กลับมาจาก picker แล้วแต่ยังไม่มี onActivityResult = provider/OEM ไม่ส่งผลกลับมา
         _ = Task.Run(async () =>
         {
             await Task.Delay(1500);
-            if (FilePickerTool.HasPending is false)
+            if (_paused || IsFinishing || IsDestroyed
+                || FilePickerTool.HasPending is false
+                || FilePickerTool.PendingGeneration != pendingGen)
                 return;
 
             InstallDebug.Log("pick: resumed while picker still pending — result never delivered");
@@ -142,6 +161,8 @@ public class LauncherActivity : AppCompatActivity
 
         // ใช้ compat controller เพราะ SystemUiVisibility แบบเก่าถูกเมินบน Android 15 (edge-to-edge บังคับ)
         var controller = WindowCompat.GetInsetsController(Window, Window.DecorView);
+        if (controller is null)
+            return;
         controller.AppearanceLightStatusBars = LauncherTheme.StatusBarDarkIcons;
         controller.AppearanceLightNavigationBars = LauncherTheme.NavBarDarkIcons;
     }
@@ -186,15 +207,16 @@ public class LauncherActivity : AppCompatActivity
         return true;
     }
 
-    private void AssertRequirement()
+    private bool AssertRequirement()
     {
         //check if 32bit not support
         if (IsDeviceSupport is false)
         {
             ToastNotifyTool.Notify("Not support on device 32bit");
             Finish();
-            return;
+            return false;
         }
+        return true;
     }
 
     public const int HomeId = 1;
@@ -207,7 +229,7 @@ public class LauncherActivity : AppCompatActivity
     public string CurrentPageName { get; private set; } = "home";
 
     private FrameLayout _container = null!;
-    private View _homePage = null!;
+    private HomePage _homePage = null!;
     private ModManagerPage _modPage = null!;
     private SaveManagerPage _savePage = null!;
     private LogPage _logPage = null!;
@@ -342,8 +364,7 @@ public class LauncherActivity : AppCompatActivity
         _navItems.Add((id, icon, text));
     }
 
-    /// <summary>ไฮไลต์ tab ที่เลือก + สลับหน้า</summary>
-    void SelectNavItem(int id)
+    void HighlightNavItem(int id)
     {
         _selectedNavId = id;
         var selected = LauncherTheme.Parse(LauncherTheme.AccentHex);
@@ -355,7 +376,12 @@ public class LauncherActivity : AppCompatActivity
             icon.SetColorFilter(color);
             label.SetTextColor(color);
         }
+    }
 
+    /// <summary>ไฮไลต์ tab ที่เลือก + สลับหน้า</summary>
+    void SelectNavItem(int id)
+    {
+        HighlightNavItem(id);
         ShowPage(id);
     }
 
@@ -369,6 +395,9 @@ public class LauncherActivity : AppCompatActivity
         _savePage.Visibility = itemId == SaveManagerId ? ViewStates.Visible : ViewStates.Gone;
         _logPage.Visibility = itemId == LogPageId ? ViewStates.Visible : ViewStates.Gone;
         _settingsPage.Visibility = itemId == SettingsPageId ? ViewStates.Visible : ViewStates.Gone;
+
+        if (itemId == HomeId)
+            _homePage.Refresh();
 
         if (itemId == LogPageId)
             _logPage.Reload();
@@ -429,8 +458,12 @@ public class LauncherActivity : AppCompatActivity
 
     void ShowJsonEditorPage()
     {
-        SelectNavItem(ModManagerId);
+        HighlightNavItem(ModManagerId);
+        _homePage.Visibility = ViewStates.Gone;
         _modPage.Visibility = ViewStates.Gone;
+        _savePage.Visibility = ViewStates.Gone;
+        _logPage.Visibility = ViewStates.Gone;
+        _settingsPage.Visibility = ViewStates.Gone;
         _jsonEditorPage.Visibility = ViewStates.Visible;
         _navContainer.Visibility = ViewStates.Gone;
         CurrentPageName = "mod-config";

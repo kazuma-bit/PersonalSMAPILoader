@@ -18,6 +18,8 @@ public class ActionFlowRow : ViewGroup
     {
     }
 
+    protected override bool CheckLayoutParams(LayoutParams p) => p is MarginLayoutParams;
+
     protected override LayoutParams GenerateDefaultLayoutParams()
     {
         return new MarginLayoutParams(LayoutParams.WrapContent, LayoutParams.WrapContent);

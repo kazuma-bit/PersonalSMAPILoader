@@ -6,6 +6,8 @@ using Android.Widget;
 using System;
 using System.Collections.Generic;
 using System.Globalization;
+using System.Threading.Tasks;
+using Xamarin.Essentials;
 
 namespace Launcher.UI.Pages;
 
@@ -55,28 +57,44 @@ internal sealed class SaveManagerPage : LinearLayout
         body.AddView(_empty, new FrameLayout.LayoutParams(
             ViewGroup.LayoutParams.MatchParent,
             ViewGroup.LayoutParams.MatchParent));
+    }
 
-        Refresh();
+    int _refreshGen;
+
+    protected override void OnDetachedFromWindow()
+    {
+        _refreshGen++;
+        base.OnDetachedFromWindow();
     }
 
     public void Refresh()
     {
-        var saves = SaveManagerTool.ListSaves();
-        _list.RemoveAllViews();
-
-        var cardParams = new LayoutParams(
-            ViewGroup.LayoutParams.MatchParent,
-            ViewGroup.LayoutParams.WrapContent)
+        int gen = ++_refreshGen;
+        Task.Run(() =>
         {
-            BottomMargin = UI.Dp(_context, 12)
-        };
+            var saves = SaveManagerTool.ListSaves();
+            MainThread.BeginInvokeOnMainThread(() =>
+            {
+                if (gen != _refreshGen || !IsAttachedToWindow)
+                    return;
 
-        foreach (var save in saves)
-            _list.AddView(CreateSaveCard(_context, save), cardParams);
+                _list.RemoveAllViews();
 
-        bool isEmpty = saves.Count == 0;
-        _list.Visibility = isEmpty ? ViewStates.Gone : ViewStates.Visible;
-        _empty.Visibility = isEmpty ? ViewStates.Visible : ViewStates.Gone;
+                foreach (var save in saves)
+                {
+                    _list.AddView(CreateSaveCard(_context, save), new LayoutParams(
+                        ViewGroup.LayoutParams.MatchParent,
+                        ViewGroup.LayoutParams.WrapContent)
+                    {
+                        BottomMargin = UI.Dp(_context, 12)
+                    });
+                }
+
+                bool isEmpty = saves.Count == 0;
+                _list.Visibility = isEmpty ? ViewStates.Gone : ViewStates.Visible;
+                _empty.Visibility = isEmpty ? ViewStates.Visible : ViewStates.Gone;
+            });
+        });
     }
 
     ImageButton CreateImportButton(Context context)
@@ -278,25 +296,31 @@ internal sealed class SaveManagerPage : LinearLayout
         if (season is < 0 or > 3)
             return null;
 
-        if (_seasonAtlas is null)
+        if (_seasonBitmaps is null)
         {
             var options = new BitmapFactory.Options { InScaled = false };
             _seasonAtlas = BitmapFactory.DecodeResource(
                 context.Resources, Resource.Drawable.seasons, options);
+
+            if (_seasonAtlas is null || _seasonAtlas.Width / 4 <= 0)
+            {
+                _seasonBitmaps = Array.Empty<Bitmap>();
+            }
+            else
+            {
+                int cellWidth = _seasonAtlas.Width / 4;
+                _seasonBitmaps = new Bitmap[4];
+                for (int i = 0; i < 4; i++)
+                    _seasonBitmaps[i] = Bitmap.CreateBitmap(_seasonAtlas, i * cellWidth, 0,
+                        cellWidth, _seasonAtlas.Height);
+            }
         }
 
-        if (_seasonAtlas is null)
-            return null;
-
-        int cellWidth = _seasonAtlas.Width / 4;
-        if (cellWidth <= 0)
-            return null;
-
-        return Bitmap.CreateBitmap(_seasonAtlas, season * cellWidth, 0,
-            cellWidth, _seasonAtlas.Height);
+        return season < _seasonBitmaps.Length ? _seasonBitmaps[season] : null;
     }
 
     static Bitmap _seasonAtlas;
+    static Bitmap[] _seasonBitmaps;
 
     static Bitmap GetFarmTypeBitmap(Context context, int farmType)
     {
@@ -304,28 +328,37 @@ internal sealed class SaveManagerPage : LinearLayout
             return null;
 
         EnsureFarmTypeAtlas(context);
-        if (_farmTypeBounds is null || farmType >= _farmTypeBounds.Length)
+        if (_farmTypeBitmaps is null || farmType >= _farmTypeBitmaps.Length)
             return null;
 
-        var bounds = _farmTypeBounds[farmType];
-        return Bitmap.CreateBitmap(_farmTypeAtlas, bounds.Left, bounds.Top,
-            bounds.Width(), bounds.Height());
+        return _farmTypeBitmaps[farmType];
     }
 
     static Bitmap _farmTypeAtlas;
-    static Rect[] _farmTypeBounds;
+    static Bitmap[] _farmTypeBitmaps;
 
     static void EnsureFarmTypeAtlas(Context context)
     {
-        if (_farmTypeBounds is not null)
+        if (_farmTypeBitmaps is not null)
             return;
 
         var options = new BitmapFactory.Options { InScaled = false };
         _farmTypeAtlas = BitmapFactory.DecodeResource(
             context.Resources, Resource.Drawable.farmtypes, options);
-        _farmTypeBounds = _farmTypeAtlas is null
-            ? Array.Empty<Rect>()
-            : FindAtlasBounds(_farmTypeAtlas);
+        if (_farmTypeAtlas is null)
+        {
+            _farmTypeBitmaps = Array.Empty<Bitmap>();
+            return;
+        }
+
+        var bounds = FindAtlasBounds(_farmTypeAtlas);
+        _farmTypeBitmaps = new Bitmap[bounds.Length];
+        for (int i = 0; i < bounds.Length; i++)
+        {
+            var rect = bounds[i];
+            _farmTypeBitmaps[i] = Bitmap.CreateBitmap(_farmTypeAtlas, rect.Left, rect.Top,
+                rect.Width(), rect.Height());
+        }
     }
 
     /// <summary>atlas ไม่ได้เป็น grid เป๊ะ (icon หนึ่งกว้าง 19px) — หาขอบจากคอลัมน์โปร่งใสแทน</summary>
@@ -333,15 +366,18 @@ internal sealed class SaveManagerPage : LinearLayout
     {
         int width = bitmap.Width;
         int height = bitmap.Height;
+        var pixels = new int[width * height];
+        bitmap.GetPixels(pixels, 0, width, 0, 0, width, height);
 
         int top = -1;
         int bottom = -1;
         for (int y = 0; y < height; y++)
         {
             bool rowHasPixel = false;
+            int rowOffset = y * width;
             for (int x = 0; x < width; x++)
             {
-                if ((bitmap.GetPixel(x, y) >> 24) != 0)
+                if ((pixels[rowOffset + x] >> 24) != 0)
                 {
                     rowHasPixel = true;
                     break;
@@ -366,7 +402,7 @@ internal sealed class SaveManagerPage : LinearLayout
             bool columnHasPixel = false;
             for (int y = top; y <= bottom; y++)
             {
-                if ((bitmap.GetPixel(x, y) >> 24) != 0)
+                if ((pixels[y * width + x] >> 24) != 0)
                 {
                     columnHasPixel = true;
                     break;

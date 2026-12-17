@@ -119,9 +119,11 @@ internal sealed class PagerBar : LinearLayout
         return button;
     }
 
-    static LinearLayout.LayoutParams Gap(Context context) => new(
-        ViewGroup.LayoutParams.WrapContent, ViewGroup.LayoutParams.WrapContent)
-    { LeftMargin = UI.Dp(context, 2) };
+    static LinearLayout.LayoutParams Gap(Context context)
+    {
+        int size = UI.Dp(context, 36);
+        return new LinearLayout.LayoutParams(size, size) { LeftMargin = UI.Dp(context, 2) };
+    }
 
     static void SetButtonEnabled(ImageButton button, bool enabled)
     {

@@ -1,6 +1,4 @@
 using Android.Content;
-using Android.Graphics.Drawables;
-using Android.Util;
 using Android.Views;
 using Android.Widget;
 using Octokit;
@@ -15,26 +13,23 @@ public class GameInfoCard : InfoCard
     const string Repo = "SMAPI-Android-Launcher";
     const string ReleasesUrl = "https://github.com/" + Owner + "/" + Repo + "/releases/latest";
 
-    enum UpdateState { Idle, Checking, CanUpdate, Latest }
-
+    readonly TextView _status;
     readonly TextView _newVersionBadge;
     readonly TextView _latestVersion;
+    readonly TextView _gameVersion;
+    readonly TextView _verify;
+    readonly TextView _gamePackage;
+    readonly TextView _splitContent;
+    readonly TextView _contentApkPath;
     readonly ViewGroup _actions;
     readonly Button _checkButton;
     UpdateState _state;
+    int _checkGeneration;
 
     public GameInfoCard(Context context) : base(context)
     {
-        var installed = GameApkTool.IsInstalled;
-
-        var status = AddHeader("Launcher & Game");
-        SetStatus(status, installed, L10nTool.T("Installed"), L10nTool.T("Missing"));
-        _newVersionBadge = AddHeaderBadge(status);
-        _newVersionBadge.Text = L10nTool.T("New Version");
-        _newVersionBadge.SetTextColor(LauncherTheme.Parse(LauncherTheme.TextOnPrimaryHex));
-        if (_newVersionBadge.Background is GradientDrawable badgeBg)
-            badgeBg.SetColor(LauncherTheme.Parse(LauncherTheme.UpdateButtonHex));
-        _newVersionBadge.Visibility = ViewStates.Gone;
+        _status = AddHeader("Launcher & Game");
+        _newVersionBadge = AddNewVersionBadge(_status);
 
         AddDivider();
 
@@ -42,13 +37,13 @@ public class GameInfoCard : InfoCard
         AddRow("Launcher Build Code", AppInfo.BuildString);
         AddRow("Launcher Build Date", GetLauncherBuildDateText());
         _latestVersion = AddRow("Launcher Latest Version");
-        AddRow("Game Version", GameApkTool.CurrentGameVersion.ToString());
+        _gameVersion = AddRow("Game Version");
         AddRow("Minimum Requirements Version", GameApkTool.SupportMinimumGameVersion.ToString());
-        AddRow("Verify", GetVerifyText(installed));
+        _verify = AddRow("Verify");
         AddRow("Personal Build", "kazuma-bit (Googleless Patch: IvanKr08)");
-        AddRow("Game Package", GameApkTool.CurrentPackageInfo?.PackageName ?? "-");
-        AddRow("Split Content", GameApkTool.IsSplitContent.ToString());
-        AddRow("Content Apk Path", GameApkTool.ContentApkPath ?? "-");
+        _gamePackage = AddRow("Game Package");
+        _splitContent = AddRow("Split Content");
+        _contentApkPath = AddRow("Content Apk Path");
 
         _actions = new ActionFlowRow(Context) { CenterChildren = true };
         _actions.SetPadding(0, UI.Dp(Context, 8), 0, 0);
@@ -60,12 +55,29 @@ public class GameInfoCard : InfoCard
         });
         Content.AddView(_actions);
 
-        SetState(UpdateState.Idle);
+        Refresh(checkUpdate: true);
+    }
+
+    public void Refresh(bool checkUpdate = false)
+    {
+        var installed = GameApkTool.IsInstalled;
+        SetStatus(_status, installed, L10nTool.T("Installed"), L10nTool.T("Missing"));
+        _gameVersion.Text = GameApkTool.CurrentGameVersion.ToString();
+        _verify.Text = GetVerifyText(installed);
+        _gamePackage.Text = GameApkTool.CurrentPackageInfo?.PackageName ?? "-";
+        _splitContent.Text = GameApkTool.IsSplitContent.ToString();
+        _contentApkPath.Text = GameApkTool.ContentApkPath ?? "-";
+
+        if (checkUpdate)
+        {
+            _checkGeneration++;
+            SetState(UpdateState.Idle);
+        }
 
         // ไม่มีเน็ต (wifi/mobile ปิด) = ไม่ต้องแสดงปุ่มเลย
         UpdateCheckVisibility();
-        if (Connectivity.NetworkAccess == NetworkAccess.Internet)
-            OnClickCheck(null, null); // refresh check every time
+        if (checkUpdate && Connectivity.NetworkAccess == NetworkAccess.Internet)
+            OnClickCheck(null, null);
     }
 
     protected override void OnAttachedToWindow()
@@ -76,6 +88,12 @@ public class GameInfoCard : InfoCard
         UpdateCheckVisibility();
     }
 
+    protected override void OnDetachedFromWindow()
+    {
+        _checkGeneration++;
+        base.OnDetachedFromWindow();
+    }
+
     void UpdateCheckVisibility()
     {
         bool online = Connectivity.NetworkAccess == NetworkAccess.Internet;
@@ -83,6 +101,7 @@ public class GameInfoCard : InfoCard
 
         if (!online)
         {
+            _checkGeneration++;
             _latestVersion.Text = "-";
             SetState(UpdateState.Idle);
         }
@@ -95,18 +114,22 @@ public class GameInfoCard : InfoCard
     {
         if (_state == UpdateState.CanUpdate)
         {
-            OpenReleasePage();
+            OpenExternalUrl(ReleasesUrl);
             return;
         }
 
         if (_state != UpdateState.Idle)
             return;
 
+        int generation = ++_checkGeneration;
         SetState(UpdateState.Checking);
         try
         {
             var github = new GitHubClient(new ProductHeaderValue("SMAPI-Android-Launcher"));
             var release = await github.Repository.Release.GetLatest(Owner, Repo);
+            if (generation != _checkGeneration || !IsAttachedToWindow)
+                return;
+
             var latest = SMAPIInstaller.ParseVersion(release.TagName);
             if (latest == null)
             {
@@ -121,64 +144,18 @@ public class GameInfoCard : InfoCard
         catch (Exception ex)
         {
             Console.WriteLine("Check launcher update failed: " + ex);
+            if (generation != _checkGeneration || !IsAttachedToWindow)
+                return;
+
             SetState(UpdateState.Idle);
             Toast.MakeText(Context, "Failed to check update", ToastLength.Short)?.Show();
-        }
-    }
-
-    void OpenReleasePage()
-    {
-        try
-        {
-            Context.StartActivity(new Intent(Intent.ActionView, Android.Net.Uri.Parse(ReleasesUrl)));
-        }
-        catch (Exception)
-        {
-            Toast.MakeText(Context, "No app can open this link", ToastLength.Short)?.Show();
         }
     }
 
     void SetState(UpdateState state)
     {
         _state = state;
-
-        string text, backgroundHex, textHex;
-        bool enabled = true;
-        switch (state)
-        {
-            case UpdateState.Checking:
-                text = L10nTool.T("Checking…");
-                backgroundHex = LauncherTheme.SurfaceVariantHex;
-                textHex = LauncherTheme.TextSecondaryHex;
-                enabled = false;
-                break;
-            case UpdateState.CanUpdate:
-                text = L10nTool.T("Download");
-                backgroundHex = LauncherTheme.UpdateButtonHex;
-                textHex = LauncherTheme.TextOnPrimaryHex;
-                break;
-            case UpdateState.Latest:
-                text = L10nTool.T("Latest");
-                backgroundHex = LauncherTheme.SurfaceVariantHex;
-                textHex = LauncherTheme.TextSecondaryHex;
-                enabled = false;
-                break;
-            default:
-                text = L10nTool.T("Check Update");
-                backgroundHex = LauncherTheme.SurfaceVariantHex;
-                textHex = LauncherTheme.TextPrimaryHex;
-                break;
-        }
-
-        _newVersionBadge.Visibility =
-            state == UpdateState.CanUpdate ? ViewStates.Visible : ViewStates.Gone;
-
-        _checkButton.Text = text;
-        _checkButton.Enabled = enabled;
-        _checkButton.Alpha = enabled ? 1f : 0.6f;
-        _checkButton.SetTextColor(LauncherTheme.Parse(textHex));
-        _checkButton.Background = UI.CreateRippleDrawable(
-            Context, backgroundHex, LauncherTheme.ChipRadiusDp);
+        ApplyUpdateButtonState(_checkButton, _newVersionBadge, state);
     }
 
     static string GetVerifyText(bool installed)
@@ -192,11 +169,6 @@ public class GameInfoCard : InfoCard
         return "Please Download Game Official From Play Store Or Galaxy Store";
     }
 
-    static string GetLauncherBuildDateText()
-    {
-        var buildTime = DateTimeOffset
-            .FromUnixTimeSeconds(long.Parse(AppInfo.BuildString))
-            .ToLocalTime();
-        return $"{buildTime:HH:mm:ss dd/MM/yyyy} (d/m/y)";
-    }
+    static string GetLauncherBuildDateText() =>
+        long.TryParse(AppInfo.BuildString, out var ts) ? FormatUnixBuildDate(ts) : "-";
 }

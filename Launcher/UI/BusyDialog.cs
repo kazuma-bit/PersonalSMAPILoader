@@ -112,14 +112,24 @@ internal sealed class BusyDialog : Dialog
         _bar.Progress = Math.Clamp(percent, 0, 100);
     }
 
+    bool _hasLog;
+    bool _scrollPending;
+
     public void AppendLine(string message)
     {
-        var text = _log.Text;
-        _log.Text = text.Length == 0 ? message : text + "\n" + message;
+        if (_hasLog)
+            _log.Append("\n");
+        _log.Append(message);
+        _hasLog = true;
+
+        if (_scrollPending)
+            return;
+        _scrollPending = true;
 
         // ปรับความสูงตามเนื้อหาจริง (ไม่เกิน MaxLogHeightDp) แล้วเลื่อนไปบรรทัดล่าสุด
         _scroll.Post(() =>
         {
+            _scrollPending = false;
             int target = Math.Min(UI.Dp(Context, MaxLogHeightDp), _log.Height);
             if (target > 0 && _scrollParams.Height != target)
             {
@@ -149,14 +159,50 @@ internal sealed class BusyDialog : Dialog
     }
 
     bool _failed;
+    float _downX;
+    float _downY;
+    bool _moved;
 
-    // แตะที่ไหนก็ได้บนจอ = ปิด (children อย่าง ScrollView จะกิน touch ถ้าใช้ click listener)
+    public override void Dismiss()
+    {
+        if (!IsShowing || Window?.DecorView?.WindowToken is null)
+            return;
+
+        try
+        {
+            base.Dismiss();
+        }
+        catch (Java.Lang.IllegalArgumentException)
+        {
+            // host activity already destroyed
+        }
+    }
+
+    // แตะสั้น ๆ ที่ไหนก็ได้บนจอ = ปิด แต่ยังลากเลื่อนดู log ใน ScrollView ได้
     public override bool DispatchTouchEvent(MotionEvent e)
     {
-        if (_failed && e.ActionMasked == MotionEventActions.Down)
+        if (_failed)
         {
-            Dismiss();
-            return true;
+            switch (e.ActionMasked)
+            {
+                case MotionEventActions.Down:
+                    _downX = e.RawX;
+                    _downY = e.RawY;
+                    _moved = false;
+                    break;
+                case MotionEventActions.Move:
+                    float slop = ViewConfiguration.Get(Context).ScaledTouchSlop;
+                    if (Math.Abs(e.RawX - _downX) > slop || Math.Abs(e.RawY - _downY) > slop)
+                        _moved = true;
+                    break;
+                case MotionEventActions.Up:
+                    if (!_moved)
+                    {
+                        Dismiss();
+                        return true;
+                    }
+                    break;
+            }
         }
 
         return base.DispatchTouchEvent(e);

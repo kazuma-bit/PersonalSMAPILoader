@@ -1,3 +1,4 @@
+using Android.App;
 using Android.Content;
 using Android.Graphics;
 using Android.Util;
@@ -26,7 +27,11 @@ internal sealed class AnchoredMenu
         _content = new LinearLayout(context) { Orientation = Orientation.Vertical };
         _content.SetPadding(0, UI.Dp(context, 6), 0, UI.Dp(context, 6));
 
-        _popup = new PopupWindow(_content, UI.Dp(context, WidthDp),
+        var scroll = new ScrollView(context) { VerticalScrollBarEnabled = true };
+        scroll.AddView(_content, new ViewGroup.LayoutParams(
+            ViewGroup.LayoutParams.MatchParent, ViewGroup.LayoutParams.WrapContent));
+
+        _popup = new PopupWindow(scroll, UI.Dp(context, WidthDp),
             ViewGroup.LayoutParams.WrapContent, true);
         _popup.SetBackgroundDrawable(LauncherTheme.CreateSurfaceDrawable(
             context, LauncherTheme.CardBackgroundHex,
@@ -108,19 +113,29 @@ internal sealed class AnchoredMenu
 
     public void Show(View anchor)
     {
+        if (anchor is null || !anchor.IsAttachedToWindow || anchor.WindowToken is null)
+            return;
+        if (_context is Activity activity && (activity.IsFinishing || activity.IsDestroyed))
+            return;
+
         // วัดความสูงจริงก่อน show เพื่อเลือกทิศวางได้แน่นอน
         // (PopupWindow ที่ปล่อยเป็น WrapContent จะคำนวณตำแหน่งตอน layout แล้วล้นจอได้)
         int popupWidth = UI.Dp(_context, WidthDp);
         _content.Measure(
             View.MeasureSpec.MakeMeasureSpec(popupWidth, MeasureSpecMode.AtMost),
             View.MeasureSpec.MakeMeasureSpec(0, MeasureSpecMode.Unspecified));
-        _popup.Height = _content.MeasuredHeight;
 
         int gap = UI.Dp(_context, 4);
         var location = new int[2];
         anchor.GetLocationInWindow(location);
-        int spaceBelow = anchor.RootView.Height - (location[1] + anchor.Height) - gap;
-        int offsetY = _popup.Height <= spaceBelow
+        int rootHeight = anchor.RootView?.Height ?? _context.Resources.DisplayMetrics.HeightPixels;
+        int spaceBelow = Math.Max(0, rootHeight - (location[1] + anchor.Height) - gap);
+        int spaceAbove = Math.Max(0, location[1] - gap);
+        bool showBelow = _content.MeasuredHeight <= spaceBelow || spaceBelow >= spaceAbove;
+        int maxHeight = Math.Max(UI.Dp(_context, 48), showBelow ? spaceBelow : spaceAbove);
+
+        _popup.Height = Math.Min(_content.MeasuredHeight, maxHeight);
+        int offsetY = showBelow
             ? gap
             : -(anchor.Height + _popup.Height + gap);
 

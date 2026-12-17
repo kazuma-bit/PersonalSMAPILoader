@@ -109,7 +109,15 @@ internal sealed class RecyclerScrollBar : View
     public override bool OnTouchEvent(MotionEvent e)
     {
         if (!TryGetMetrics(out int range, out int extent, out int offset))
+        {
+            if (_dragging)
+            {
+                _dragging = false;
+                Parent?.RequestDisallowInterceptTouchEvent(false);
+                Invalidate();
+            }
             return false;
+        }
 
         if (!_dragging)
         {

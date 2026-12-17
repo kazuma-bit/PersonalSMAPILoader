@@ -11,6 +11,7 @@ using Google.Android.Material.Dialog;
 using Launcher.Tool;
 using System;
 using System.Collections.Generic;
+using System.Threading;
 using System.Threading.Tasks;
 using Xamarin.Essentials;
 
@@ -201,8 +202,21 @@ internal sealed class ModManagerPage : LinearLayout
         AddView(_pager, new LayoutParams(
             ViewGroup.LayoutParams.MatchParent,
             ViewGroup.LayoutParams.WrapContent));
+    }
 
-        RefreshMods();
+    CancellationTokenSource _sizeCts;
+    int _sizeGen;
+    int _searchGen;
+
+    protected override void OnDetachedFromWindow()
+    {
+        _sizeGen++;
+        _blinkToken++;
+        _searchGen++;
+        _sizeCts?.Cancel();
+        _sizeCts?.Dispose();
+        _sizeCts = null;
+        base.OnDetachedFromWindow();
     }
 
     public void Refresh() => RefreshMods();
@@ -220,8 +234,21 @@ internal sealed class ModManagerPage : LinearLayout
     /// <summary>เลื่อน list ไปที่ mod ที่ชื่อตรงกัน (ข้ามหน้าให้เอง); ไม่มีคำค้นค้างอยู่</summary>
     public void ScrollToMod(string modName)
     {
+        bool needsReapply = false;
+        if (_filter != FilterAll)
+        {
+            _filter = FilterAll;
+            UpdateFilterChips();
+            needsReapply = true;
+        }
         if (_searchInput.Text?.Length > 0)
+        {
+            _searchGen++;
             _searchInput.Text = "";
+            needsReapply = true;
+        }
+        if (needsReapply)
+            ApplyList();
 
         int index = _visibleMods.FindIndex(m =>
             string.Equals(m.NameUIText, modName, StringComparison.OrdinalIgnoreCase));
@@ -248,12 +275,12 @@ internal sealed class ModManagerPage : LinearLayout
     /// <summary>รอจน item ถูก layout จริงแล้วค่อยกระพริบ (FindViewHolder คืน null ก่อนหน้านั้น)</summary>
     void BlinkWhenReady(int position, int token, int attempt)
     {
-        if (token != _blinkToken)
+        if (token != _blinkToken || !IsAttachedToWindow)
             return;
 
         if (_list.FindViewHolderForAdapterPosition(position) is ModViewHolder)
         {
-            BlinkStep(position, 0);
+            BlinkStep(position, token, 0);
             return;
         }
 
@@ -263,8 +290,11 @@ internal sealed class ModManagerPage : LinearLayout
     }
 
     /// <summary>กระพริบการ์ด mod ที่เพิ่งวาปมา 3 รอบใน 1 วินาที</summary>
-    void BlinkStep(int position, int step)
+    void BlinkStep(int position, int token, int step)
     {
+        if (token != _blinkToken || !IsAttachedToWindow)
+            return;
+
         // หา holder ใหม่ทุก step: list อาจ rebind/สลับลำดับระหว่างกระพริบ
         bool on = step % 2 == 0;
         if (_list.FindViewHolderForAdapterPosition(position) is ModViewHolder holder)
@@ -273,7 +303,7 @@ internal sealed class ModManagerPage : LinearLayout
         if (step >= 5)
             return;
 
-        _list.PostDelayed(() => BlinkStep(position, step + 1), 166);
+        _list.PostDelayed(() => BlinkStep(position, token, step + 1), 166);
     }
 
     private TextView CreateInstallButton(Context context)
@@ -397,11 +427,16 @@ internal sealed class ModManagerPage : LinearLayout
         _searchClear.Visibility = string.IsNullOrEmpty(e.Text?.ToString())
             ? ViewStates.Gone
             : ViewStates.Visible;
-        ApplyList();
+        int gen = ++_searchGen;
+        _searchInput.PostDelayed(() =>
+        {
+            if (gen == _searchGen && IsAttachedToWindow)
+                ApplyList();
+        }, 150);
     }
 
-    /// <summary>กรองตามคำค้น → เรียง → กลับไปหน้าแรก</summary>
-    void ApplyList()
+    /// <summary>กรองตามคำค้น → เรียง → กลับไปหน้าแรก (หรือคงหน้าเดิมเมื่อระบุ targetPage)</summary>
+    void ApplyList(int targetPage = 0, bool scrollToTop = true)
     {
         string query = (_searchInput.Text ?? "").Trim();
 
@@ -419,8 +454,8 @@ internal sealed class ModManagerPage : LinearLayout
         }
 
         SortVisible();
-        _page = 0;
-        RefreshView(scrollToTop: true);
+        _page = Math.Clamp(targetPage, 0, Math.Max(0, PageCount - 1));
+        RefreshView(scrollToTop: scrollToTop);
 
         bool hasMods = _mods.Count > 0;
         string noMatch = _filter switch
@@ -495,6 +530,7 @@ internal sealed class ModManagerPage : LinearLayout
     /// <summary>แสดงเฉพาะ mod ของหน้าปัจจุบัน + อัปเดต pager/empty state</summary>
     void RefreshView(bool scrollToTop)
     {
+        _blinkToken++;
         int pageCount = PageCount;
         if (_page >= pageCount)
             _page = pageCount - 1;
@@ -560,23 +596,17 @@ internal sealed class ModManagerPage : LinearLayout
         }
 
         //refresh
-        ApplyList();
+        ApplyList(targetPage: savedPage, scrollToTop: savedPage <= 0 && savedPosition <= 0);
         UpdateFilterChips();
-        RestoreScroll(savedPage, savedPosition, savedOffset);
+        RestoreScroll(savedPosition, savedOffset);
         Console.WriteLine($"Refresh Mods done: {_mods.Count} mods in {sw.ElapsedMilliseconds} ms");
         RecomputeModSizes();
     }
 
-    /// <summary>คืนหน้าและตำแหน่ง scroll ที่กำลังดูอยู่ก่อน refresh</summary>
-    void RestoreScroll(int savedPage, int position, int offset)
+    /// <summary>คืนตำแหน่ง scroll ที่กำลังดูอยู่ก่อน refresh</summary>
+    void RestoreScroll(int position, int offset)
     {
-        if (savedPage <= 0 && position <= 0)
-            return;
-
-        _page = Math.Min(savedPage, PageCount - 1);
-        RefreshView(scrollToTop: false);
-
-        if (_pageMods.Count == 0)
+        if ((position <= 0 && offset == 0) || _pageMods.Count == 0)
             return;
 
         int target = Math.Min(position, _pageMods.Count - 1);
@@ -590,16 +620,52 @@ internal sealed class ModManagerPage : LinearLayout
     /// </summary>
     void RecomputeModSizes()
     {
+        _sizeCts?.Cancel();
+        _sizeCts?.Dispose();
+        _sizeCts = null;
+        int gen = ++_sizeGen;
+
         if (_mods.Count == 0)
             return;
 
-        var snapshot = _mods.ToArray();
+        var cts = new CancellationTokenSource();
+        _sizeCts = cts;
+        var ct = cts.Token;
+
+        var snapshot = new (ModInfo Mod, string FolderPath)[_mods.Count];
+        for (int i = 0; i < _mods.Count; i++)
+            snapshot[i] = (_mods[i], _mods[i].ModFolderPath);
+
         Task.Run(() =>
         {
-            foreach (var mod in snapshot)
-                mod.ComputeSize();
+            var measured = new (ModInfo Mod, long Size)[snapshot.Length];
+            int count = 0;
+            foreach (var (mod, folder) in snapshot)
+            {
+                if (ct.IsCancellationRequested)
+                    return;
 
-            MainThread.BeginInvokeOnMainThread(ApplySortInPlace);
+                var size = ModInfo.MeasureFolderSize(folder);
+                if (size.HasValue)
+                    measured[count++] = (mod, size.Value);
+            }
+
+            if (ct.IsCancellationRequested)
+                return;
+
+            MainThread.BeginInvokeOnMainThread(() =>
+            {
+                if (gen != _sizeGen || !IsAttachedToWindow)
+                    return;
+
+                for (int i = 0; i < count; i++)
+                    measured[i].Mod.ApplySize(measured[i].Size);
+
+                if (_sortMode == SortMode.Size)
+                    ApplySortInPlace();
+                else
+                    _adapter.NotifyDataSetChanged();
+            });
         });
     }
 

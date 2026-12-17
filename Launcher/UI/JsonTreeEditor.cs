@@ -149,7 +149,7 @@ internal sealed class JsonTreeEditor : LinearLayout
                     content => AddObjectChildren(content, obj, path));
                 break;
             case JArray array:
-                AddSection(parent, label, array.Count, path, delete, null,
+                AddSection(parent, label, array.Count, path, delete, rename,
                     content => AddArrayChildren(content, array, path));
                 break;
             default:
@@ -226,12 +226,22 @@ internal sealed class JsonTreeEditor : LinearLayout
         section.AddView(body, new LayoutParams(
             ViewGroup.LayoutParams.MatchParent, ViewGroup.LayoutParams.WrapContent));
 
-        fill(content);
+        bool inflated = false;
+        if (!collapsed)
+        {
+            fill(content);
+            inflated = true;
+        }
 
         header.Click += (s, e) =>
         {
             collapsed = !collapsed;
             _collapsed[path] = collapsed;
+            if (!collapsed && !inflated)
+            {
+                fill(content);
+                inflated = true;
+            }
             body.Visibility = collapsed ? ViewStates.Gone : ViewStates.Visible;
             chevron.Rotation = collapsed ? 0 : 90;
         };
@@ -283,19 +293,17 @@ internal sealed class JsonTreeEditor : LinearLayout
             case JTokenType.Integer:
             case JTokenType.Float:
             {
-                bool isInteger = token.Type == JTokenType.Integer;
-                var input = CreateEntry(isInteger
-                    ? InputTypes.ClassNumber | InputTypes.NumberFlagSigned
-                    : InputTypes.ClassNumber | InputTypes.NumberFlagSigned | InputTypes.NumberFlagDecimal);
-                input.Text = token.ToString();
-                input.SetFilters(new IInputFilter[] { new NumberInputFilter(!isInteger) });
+                var input = CreateEntry(
+                    InputTypes.ClassNumber | InputTypes.NumberFlagSigned | InputTypes.NumberFlagDecimal);
+                input.Text = ((JValue)token).ToString(CultureInfo.InvariantCulture);
+                input.SetFilters(new IInputFilter[] { new NumberInputFilter(allowDecimal: true) });
 
                 var field = new NumberField
                 {
                     Input = input,
                     Value = (JValue)token,
                     Path = path,
-                    IsInteger = isInteger
+                    IsInteger = false
                 };
                 _numbers.Add(field);
 
@@ -599,15 +607,15 @@ internal sealed class JsonTreeEditor : LinearLayout
     {
         text = (text ?? "").Trim();
 
-        if (isInteger)
+        if (!text.Contains('.')
+            && long.TryParse(text, NumberStyles.Integer, CultureInfo.InvariantCulture, out long integer))
         {
-            if (long.TryParse(text, NumberStyles.Integer, CultureInfo.InvariantCulture, out long integer))
-            {
-                value = integer;
-                return true;
-            }
+            value = integer;
+            return true;
         }
-        else if (double.TryParse(text, NumberStyles.Float, CultureInfo.InvariantCulture, out double number))
+
+        if (!isInteger
+            && double.TryParse(text, NumberStyles.Float, CultureInfo.InvariantCulture, out double number))
         {
             value = number;
             return true;

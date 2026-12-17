@@ -11,6 +11,8 @@ using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
+using System.Threading.Tasks;
+using Xamarin.Essentials;
 using Path = System.IO.Path;
 
 namespace Launcher.UI.Pages;
@@ -33,6 +35,7 @@ internal sealed class ModJsonEditorPage : LinearLayout
     private EditText _raw;
     private bool _rawMode;
     private bool _editorOpen;
+    private int _loadGen;
     private bool _dirty;
     // เปิดไฟล์ตรง ๆ ด้วย path (ไม่ผ่าน list) — ใช้โดย McpDebugReceiver
     private bool _direct;
@@ -137,41 +140,54 @@ internal sealed class ModJsonEditorPage : LinearLayout
         _content.AddView(scroll, new FrameLayout.LayoutParams(
             ViewGroup.LayoutParams.MatchParent, ViewGroup.LayoutParams.MatchParent));
 
-        var files = GetJsonFiles();
-        if (files.Count == 0)
+        int gen = ++_loadGen;
+        string modFolder = _modFolder;
+        Task.Run(() =>
         {
-            body.AddView(CreateText("No JSON files found.", 15, LauncherTheme.TextPrimaryHex));
-            return;
-        }
+            List<(string Path, string Relative, string Size)> items;
+            Exception error = null;
+            try
+            {
+                items = Directory.EnumerateFiles(modFolder, "*", SearchOption.AllDirectories)
+                    .Where(path => path.EndsWith(".json", StringComparison.OrdinalIgnoreCase))
+                    .Select(path => (Path: path, Relative: Path.GetRelativePath(modFolder, path).Replace('\\', '/')))
+                    .OrderBy(x => RankRelative(x.Relative))
+                    .ThenBy(x => x.Relative, StringComparer.OrdinalIgnoreCase)
+                    .Select(x => (x.Path, x.Relative, SizeText(x.Path)))
+                    .ToList();
+            }
+            catch (Exception ex)
+            {
+                items = new List<(string, string, string)>();
+                error = ex;
+            }
 
-        foreach (var file in files)
-        {
-            body.AddView(CreateFileRow(file), new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MatchParent, ViewGroup.LayoutParams.WrapContent)
-            { BottomMargin = UI.Dp(_context, 10) });
-        }
+            MainThread.BeginInvokeOnMainThread(() =>
+            {
+                if (gen != _loadGen || !IsAttachedToWindow || _editorOpen)
+                    return;
+
+                if (error is not null)
+                    ErrorDialogTool.Show(error, "Failed to list JSON files");
+
+                if (items.Count == 0)
+                {
+                    body.AddView(CreateText("No JSON files found.", 15, LauncherTheme.TextPrimaryHex));
+                    return;
+                }
+
+                foreach (var item in items)
+                {
+                    body.AddView(CreateFileRow(item.Path, item.Relative, item.Size), new LinearLayout.LayoutParams(
+                        ViewGroup.LayoutParams.MatchParent, ViewGroup.LayoutParams.WrapContent)
+                    { BottomMargin = UI.Dp(_context, 10) });
+                }
+            });
+        });
     }
 
-    List<string> GetJsonFiles()
+    static int RankRelative(string relative)
     {
-        try
-        {
-            return Directory.EnumerateFiles(_modFolder, "*", SearchOption.AllDirectories)
-                .Where(path => path.EndsWith(".json", StringComparison.OrdinalIgnoreCase))
-                .OrderBy(Rank)
-                .ThenBy(RelativePath, StringComparer.OrdinalIgnoreCase)
-                .ToList();
-        }
-        catch (Exception ex)
-        {
-            ErrorDialogTool.Show(ex, "Failed to list JSON files");
-            return new List<string>();
-        }
-    }
-
-    int Rank(string path)
-    {
-        string relative = RelativePath(path);
         if (relative.Equals("config.json", StringComparison.OrdinalIgnoreCase))
             return 0;
         if (relative.Equals("manifest.json", StringComparison.OrdinalIgnoreCase))
@@ -182,7 +198,7 @@ internal sealed class ModJsonEditorPage : LinearLayout
     string RelativePath(string path) =>
         Path.GetRelativePath(_modFolder, path).Replace('\\', '/');
 
-    View CreateFileRow(string path)
+    View CreateFileRow(string path, string relative, string size)
     {
         var row = new LinearLayout(_context)
         {
@@ -218,7 +234,7 @@ internal sealed class ModJsonEditorPage : LinearLayout
 
         var detail = new TextView(_context)
         {
-            Text = $"{RelativePath(path)} · {SizeText(path)}"
+            Text = $"{relative} · {size}"
         };
         detail.SetTextSize(ComplexUnitType.Sp, 12);
         detail.SetTextColor(LauncherTheme.Parse(LauncherTheme.TextSecondaryHex));
@@ -232,7 +248,7 @@ internal sealed class ModJsonEditorPage : LinearLayout
         column.AddView(detail);
         row.AddView(column);
 
-        row.Click += (s, e) => OpenEditor(path);
+        row.Click += (s, e) => OpenEditorAsync(path);
         return row;
     }
 
@@ -255,8 +271,65 @@ internal sealed class ModJsonEditorPage : LinearLayout
 
     // ===== โหมด editor =====
 
+    protected override void OnDetachedFromWindow()
+    {
+        _loadGen++;
+        base.OnDetachedFromWindow();
+    }
+
+    void OpenEditorAsync(string path)
+    {
+        int gen = ++_loadGen;
+        Task.Run(() =>
+        {
+            string text;
+            try
+            {
+                text = File.ReadAllText(path);
+            }
+            catch (Exception ex)
+            {
+                MainThread.BeginInvokeOnMainThread(() =>
+                {
+                    if (gen == _loadGen && IsAttachedToWindow)
+                        ErrorDialogTool.Show(ex, "Failed to read " + Path.GetFileName(path));
+                });
+                return;
+            }
+
+            JToken root;
+            try
+            {
+                root = JToken.Parse(text);
+            }
+            catch (Exception ex)
+            {
+                MainThread.BeginInvokeOnMainThread(() =>
+                {
+                    if (gen == _loadGen && IsAttachedToWindow)
+                        ShowError("Invalid JSON", ex.Message);
+                });
+                return;
+            }
+
+            MainThread.BeginInvokeOnMainThread(() =>
+            {
+                if (gen != _loadGen || !IsAttachedToWindow)
+                    return;
+
+                _filePath = path;
+                _root = root;
+                _editorOpen = true;
+                _rawMode = false;
+                _dirty = false;
+                BuildEditor();
+            });
+        });
+    }
+
     bool OpenEditor(string path)
     {
+        _loadGen++;
         string text;
         try
         {
@@ -290,6 +363,8 @@ internal sealed class ModJsonEditorPage : LinearLayout
 
     void BuildEditor()
     {
+        _tree = null;
+        _raw = null;
         _header.Title.Text = RelativePath(_filePath);
         _header.Actions.RemoveAllViews();
         _header.Actions.AddView(CreatePill(_rawMode ? "Form" : "Raw", ToggleMode),

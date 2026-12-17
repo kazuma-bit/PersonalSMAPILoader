@@ -76,8 +76,11 @@ public class ModInfo
 
     void UpdatePaths(string newFolderPath)
     {
+        var manifestName = Path.GetFileName(modManifestPath);
+        if (string.IsNullOrEmpty(manifestName))
+            manifestName = ModTool.ManifiestFileName;
         modFolderPath = newFolderPath;
-        modManifestPath = Path.Combine(newFolderPath, "manifest.json");
+        modManifestPath = Path.Combine(newFolderPath, manifestName);
     }
 
     private bool IsEnable()
@@ -86,20 +89,33 @@ public class ModInfo
         return !string.IsNullOrEmpty(folderName) && !folderName.StartsWith('.');
     }
 
-    public void ComputeSize()
+    public static long? MeasureFolderSize(string folderPath)
     {
         try
         {
             long total = 0;
-            foreach (var filePath in Directory.EnumerateFiles(modFolderPath, "*", SearchOption.AllDirectories))
+            foreach (var filePath in Directory.EnumerateFiles(folderPath, "*", SearchOption.AllDirectories))
                 total += new FileInfo(filePath).Length;
-            SizeBytes = total;
-            HasSize = true;
+            return total;
         }
         catch (Exception ex)
         {
-            Console.WriteLine($"Error try compute size of mod: {modFolderPath}\n{ex}");
+            Console.WriteLine($"Error try compute size of mod: {folderPath}\n{ex}");
+            return null;
         }
+    }
+
+    public void ApplySize(long sizeBytes)
+    {
+        SizeBytes = sizeBytes;
+        HasSize = true;
+    }
+
+    public void ComputeSize()
+    {
+        var measured = MeasureFolderSize(modFolderPath);
+        if (measured.HasValue)
+            ApplySize(measured.Value);
     }
 
     public ModInfo(string manifestFilePath)
@@ -113,11 +129,8 @@ public class ModInfo
             var manifestText = File.ReadAllText(manifestFilePath);
             var manifest = JObject.Parse(manifestText);
 
-            this.modName = manifest["Name"]?.ToString();
-            this.modVersion = manifest["Version"]?.ToString();
-
-            this.NameUIText = modName;
-            this.VersionUIText = string.Format("Version: {0}", modVersion);
+            this.modName = manifest["Name"]?.ToString() ?? "Unknown";
+            this.modVersion = manifest["Version"]?.ToString() ?? "Unknown";
         }
         catch (Exception ex)
         {

@@ -16,6 +16,8 @@ public class HomePage : LinearLayout
         GameInstalledButNotSupport,
     }
 
+    readonly GameInfoCard _gameInfoCard;
+    readonly SMAPIInfoCard _smapiInfoCard;
     readonly PrimaryActionButton _playGameButton;
 
     public HomePage(Context context) : base(context)
@@ -40,20 +42,29 @@ public class HomePage : LinearLayout
         AddView(scroll, new LayoutParams(
             ViewGroup.LayoutParams.MatchParent, 0, 1f));
 
-        var cardLayoutParams = new LayoutParams(
-            ViewGroup.LayoutParams.MatchParent,
-            ViewGroup.LayoutParams.WrapContent)
-        {
-            BottomMargin = UI.Dp(context, 12)
-        };
+        _gameInfoCard = new GameInfoCard(context);
+        body.AddView(_gameInfoCard, CardLayoutParams(context));
 
-        body.AddView(new GameInfoCard(context), cardLayoutParams);
-        body.AddView(new SMAPIInfoCard(context), cardLayoutParams);
+        _smapiInfoCard = new SMAPIInfoCard(context);
+        body.AddView(_smapiInfoCard, CardLayoutParams(context));
 
         _playGameButton = CreatePrimaryButton(context, GetPlayGameButtonText());
         _playGameButton.Click += OnPlayButtonClick;
         body.AddView(_playGameButton);
     }
+
+    public void Refresh()
+    {
+        _gameInfoCard.Refresh();
+        _playGameButton.Text = GetPlayGameButtonText();
+    }
+
+    static LayoutParams CardLayoutParams(Context context) => new(
+        ViewGroup.LayoutParams.MatchParent,
+        ViewGroup.LayoutParams.WrapContent)
+    {
+        BottomMargin = UI.Dp(context, 12)
+    };
 
     PlayGameState GetPlayGameState()
     {
