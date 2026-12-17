@@ -12,7 +12,24 @@ abstract class LibPatcherBase<T> where T : struct, IUnsignedNumber<T> {
     public string LibFile { get; }
 
     internal LibPatcherBase(string dotnetHome) {
-        LibFile = Path.Combine(dotnetHome, @$"packs\Microsoft.NETCore.App.Runtime.Mono.android-{ArchName}\{DotNetVersion}\runtimes\android-{ArchName}\native\libmonosgen-2.0.so");
+        var packRoot = Path.Combine(dotnetHome, "packs", $"Microsoft.NETCore.App.Runtime.Mono.android-{ArchName}");
+        var preferred = Path.Combine(packRoot, DotNetVersion, "runtimes", $"android-{ArchName}", "native", "libmonosgen-2.0.so");
+
+        if (File.Exists(preferred) || !Directory.Exists(packRoot)) {
+            LibFile = preferred;
+        }
+        else {
+            var detected = Directory.GetDirectories(packRoot)
+                .Select(dir => (Dir: dir, Name: Path.GetFileName(dir)))
+                .Where(x => Version.TryParse(x.Name, out var v) && v.Major == 9)
+                .OrderByDescending(x => Version.Parse(x.Name))
+                .Select(x => Path.Combine(x.Dir, "runtimes", $"android-{ArchName}", "native", "libmonosgen-2.0.so"))
+                .FirstOrDefault(File.Exists);
+
+            LibFile = detected ?? preferred;
+        }
+
+        Console.WriteLine($"Target runtime ({ArchName}): {LibFile}");
     }
 
     public void Patch() {

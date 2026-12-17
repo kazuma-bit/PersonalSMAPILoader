@@ -26,10 +26,14 @@ partial class Program {
             act = GetArg("action");
         }
 
+        var defaultHome = Environment.GetEnvironmentVariable("DOTNET_ROOT") is { Length: > 0 } dotnetRoot
+            ? dotnetRoot
+            : @"C:\Program Files\dotnet\";
+
         try {
             switch (act) {
                 case "revert": {
-                    var home = GetArgOrDefault(@"C:\Program Files\dotnet\");
+                    var home = GetArgOrDefault(defaultHome);
 
                     new LibPatcherArm64(home).Revert();
                     // new LibPatcherArm32(home).Revert();
@@ -39,7 +43,7 @@ partial class Program {
                     break;
                 }
                 case "patch": {
-                    var home = GetArgOrDefault(@"C:\Program Files\dotnet\");
+                    var home = GetArgOrDefault(defaultHome);
 
                     new LibPatcherArm64(home).Patch();
                     // new LibPatcherArm32(home).Patch();
