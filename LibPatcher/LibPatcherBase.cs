@@ -27,6 +27,9 @@ abstract class LibPatcherBase<T> where T : struct, IUnsignedNumber<T> {
                 .FirstOrDefault(File.Exists);
 
             LibFile = detected ?? preferred;
+            if (detected is not null) {
+                Console.WriteLine($"Warning: preferred .NET {DotNetVersion} pack not found; using {detected}. Verify patch offsets if Mono runtime changed.");
+            }
         }
 
         Console.WriteLine($"Target runtime ({ArchName}): {LibFile}");
@@ -41,16 +44,14 @@ abstract class LibPatcherBase<T> where T : struct, IUnsignedNumber<T> {
         File.Copy(LibFile, bakFile);
 
         try {
-            using var libReader = ELFReader.Load(LibFile);
-
-            var sect = (SymbolTable<T>)libReader.GetSection(".dynsym");
-            foreach (var item in sect.Entries) {
-                if (item.Type == SymbolType.Function && item.Name.StartsWith("mono_")) {
-                    MonoMethodMap[item.Name] = item;
+            using (var libReader = ELFReader.Load(LibFile)) {
+                var sect = (SymbolTable<T>)libReader.GetSection(".dynsym");
+                foreach (var item in sect.Entries) {
+                    if (item.Type == SymbolType.Function && item.Name.StartsWith("mono_")) {
+                        MonoMethodMap[item.Name] = item;
+                    }
                 }
             }
-
-            libReader.Dispose();
 
             PatchData[] patches = [
                 Patch_FieldAccessException(),
@@ -62,6 +63,10 @@ abstract class LibPatcherBase<T> where T : struct, IUnsignedNumber<T> {
             foreach (var patchData in patches) {
                 var funcVAFile = GetFunctionOffsetVAFile(patchData.ExportFunctionName);
                 var patchFileOffset = long.CreateChecked(funcVAFile) + patchData.Offset;
+                if (patchFileOffset < 0 || patchFileOffset + patchData.PatchBytes.Length > libWriter.Length) {
+                    throw new InvalidOperationException(
+                        $"Patch offset 0x{patchFileOffset:X} for {patchData.ExportFunctionName} is out of bounds (file length 0x{libWriter.Length:X}).");
+                }
 
                 Console.WriteLine($$"""
                 Patch: {{patchData.ExportFunctionName}}
@@ -78,6 +83,7 @@ abstract class LibPatcherBase<T> where T : struct, IUnsignedNumber<T> {
         catch (Exception e) {
             Console.WriteLine(e);
             Revert();
+            throw;
         }
     }
     public void Revert() {
@@ -94,7 +100,7 @@ abstract class LibPatcherBase<T> where T : struct, IUnsignedNumber<T> {
     }
 
     T GetFunctionOffsetVASection(SymbolEntry<T> func) {
-        return func.Value - func.PointedSection.Offset;
+        return func.Value - func.PointedSection.LoadAddress;
     }
     SymbolEntry<T> GetFunction(string name) {
         return MonoMethodMap[name];
