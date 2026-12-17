@@ -20,14 +20,14 @@ jobs:
     - name: Restore workload
       run: dotnet workload restore
     - name: Patch Mono Runtime
-      run: dotnet run --project LibPatcher silent patch
+      run: dotnet run --project LibPatcher -c Release -- silent patch
     - name: Publish
-      run: dotnet publish ./SMAPIGameLoader
+      run: dotnet publish ./Launcher -c Release
     - name: Upload the APK
       uses: actions/upload-artifact@v5.0.0
       with:
         name: Built APK
-        path: .\SMAPIGameLoader\bin\Release\net9.0-android\publish\abc.smapi.gameloader-Signed.apk
+        path: .\Launcher\bin\Release\net9.0-android\publish\abc.smapi.gameloader-Signed.apk
         if-no-files-found: error
         retention-days: 90
         compression-level: 0
