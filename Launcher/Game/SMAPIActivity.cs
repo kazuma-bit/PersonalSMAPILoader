@@ -33,10 +33,9 @@ public class SMAPIActivity : AndroidGameActivity
 {
     public static SMAPIActivity Instance { get; private set; }
 
-    Bundle currentBundle;
     protected override void OnCreate(Bundle bundle)
     {
-        base.OnCreate(currentBundle);
+        base.OnCreate(bundle);
         Console.WriteLine("SMAPIActivity.OnCreate()");
 
         //activity ถูกสร้างซ้ำใน process ที่ init เกมไปแล้ว (เช่น "Don't keep activities")
@@ -50,7 +49,6 @@ public class SMAPIActivity : AndroidGameActivity
 
         //init sdk
         Instance = this;
-        currentBundle = bundle;
         ActivityTool.Init(this);
 
         //ready
@@ -140,10 +138,17 @@ public class SMAPIActivity : AndroidGameActivity
     {
         Log.It("MainActivity.OnPause");
         if (_game1 != null)
+        {
             _game1.OnAppPause();
-
-        Game1.emergencyBackup();
+            Game1.emergencyBackup();
+        }
         base.OnPause();
+    }
+    public override void OnAttachedToWindow()
+    {
+        base.OnAttachedToWindow();
+        if (_game1 != null)
+            SetPaddingForMenus();
     }
     public override void OnWindowFocusChanged(bool hasFocus)
     {
@@ -267,7 +272,8 @@ public class SMAPIActivity : AndroidGameActivity
         if (!HasPermissions)
         {
             AlertDialog.Builder builder = new AlertDialog.Builder(this);
-            string languageCode = Locale.Default.Language.Substring(0, 2);
+            string rawLang = Locale.Default?.Language ?? "";
+            string languageCode = rawLang.Length >= 2 ? rawLang[..2] : rawLang;
             builder.SetMessage(PermissionMessageA(languageCode));
             builder.SetCancelable(false);
             builder.SetPositiveButton(GetOKString(languageCode), delegate
@@ -322,6 +328,13 @@ public class SMAPIActivity : AndroidGameActivity
         }
     }
 
+    public override void OnRequestPermissionsResult(int requestCode, string[] permissions, Permission[] grantResults)
+    {
+        base.OnRequestPermissionsResult(requestCode, permissions, grantResults);
+        if (requestCode == 0 && HasPermissions)
+            OnCreatePartTwo();
+    }
+
     static string GetSMAPIFilePath => Path.Combine(GameAssemblyManager.AssembliesDirPath, "StardewModdingAPI.dll");
     public Exception StartGameWithSMAPI()
     {
@@ -335,7 +348,7 @@ public class SMAPIActivity : AndroidGameActivity
             if (File.Exists(smapiFilePath) == false)
             {
                 Console.WriteLine("error StardewModdingAPI.dll file not found");
-                exOut = new Exception(string.Format("Error file: {0} not found", smapiFilePath));
+                return new Exception(string.Format("Error file: {0} not found", smapiFilePath));
             }
 
             var smapi = Assembly.LoadFrom(smapiFilePath);

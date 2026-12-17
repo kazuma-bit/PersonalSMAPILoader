@@ -47,7 +47,8 @@ internal static class GameCloner
                 return true;
 
             //check if has new update game
-            if (GameApkTool.CurrentGameVersion != new Version(LastGameVersionString))
+            if (Version.TryParse(LastGameVersionString, out var lastGameVersion) is false
+                || GameApkTool.CurrentGameVersion != lastGameVersion)
                 return true;
 
             //don't clone game again
@@ -96,15 +97,26 @@ internal static class GameCloner
         if (isNeedCloenGame)
         {
             TaskTool.NewLine("Patching StardewValley.dll");
-            using (var stardewAssemblyStream = File.Open(GameAssemblyManager.StardewValleyFilePath,
-                FileMode.Open, FileAccess.ReadWrite))
+            var tempPath = GameAssemblyManager.StardewValleyFilePath + ".tmp";
+            try
             {
-                var stardewAssemblyDef = StardewGameRewriter.ReadAssembly(stardewAssemblyStream);
-                StardewGameRewriter.Rewrite(stardewAssemblyDef);
-                StardewAudioRewriter.Rewrite(stardewAssemblyDef);
+                using (var resolver = new StardewAssembliesResolver())
+                using (var stardewAssemblyStream = File.OpenRead(GameAssemblyManager.StardewValleyFilePath))
+                using (var stardewAssemblyDef = StardewGameRewriter.ReadAssembly(stardewAssemblyStream, resolver))
+                {
+                    StardewGameRewriter.Rewrite(stardewAssemblyDef);
+                    StardewAudioRewriter.Rewrite(stardewAssemblyDef);
 
-                TaskTool.NewLine("Saving patched assembly");
-                stardewAssemblyDef.Write();
+                    TaskTool.NewLine("Saving patched assembly");
+                    stardewAssemblyDef.Write(tempPath);
+                }
+
+                File.Move(tempPath, GameAssemblyManager.StardewValleyFilePath, overwrite: true);
+            }
+            catch
+            {
+                try { if (File.Exists(tempPath)) File.Delete(tempPath); } catch { }
+                throw;
             }
 
             //Don't load StardewValley assembly here

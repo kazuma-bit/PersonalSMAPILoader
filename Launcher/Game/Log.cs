@@ -19,11 +19,18 @@ internal class Log
     {
         var harmony = new Harmony("Launcher");
         var DefaultLogger = typeof(MainActivity).Assembly.GetType("StardewValley.Logging.DefaultLogger");
+        if (DefaultLogger is null)
+            return;
         var LogImpl = AccessTools.Method(DefaultLogger, "LogImpl");
+        if (LogImpl is null)
+            return;
         harmony.Patch(LogImpl, prefix: AccessTools.Method(typeof(Log), nameof(PrefixLogImpl)));
     }
     static void PrefixLogImpl(string level, string message, Exception exception = null)
     {
-        Console.WriteLine($"LogImpl(level: {level}, msg: {message})");
+        if (exception is not null)
+            Console.WriteLine($"LogImpl(level: {level}, msg: {message}, ex: {exception})");
+        else
+            Console.WriteLine($"LogImpl(level: {level}, msg: {message})");
     }
 }

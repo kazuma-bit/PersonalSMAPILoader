@@ -14,5 +14,10 @@ internal static class StardewRewriterTool
         StardewRewriterTool.assemblyDefinition = stardewAsmDef;
         mainModule = stardewAsmDef.MainModule;
     }
+    internal static void Reset()
+    {
+        assemblyDefinition = null;
+        mainModule = null;
+    }
     internal static TypeDefinition FindType(string fname) => mainModule.Types.Single(t => t.FullName == fname);
 }

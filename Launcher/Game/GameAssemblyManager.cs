@@ -28,11 +28,15 @@ internal class GameAssemblyManager
             Console.WriteLine("try clone stardew assemblies");
             //clone dlls Stardew Valley - try base APK first, then arm64 split APK for .NET 9+
             var store = new AssemblyStoreExplorer(GameApkTool.BaseApkPath, keepStoreInMemory: true);
-            if (store.Assemblies.Count == 0 && GameApkTool.Arm64ApkPath != null)
+            if (store.Assemblies.Count == 0
+                && GameApkTool.Arm64ApkPath != null
+                && GameApkTool.Arm64ApkPath != GameApkTool.BaseApkPath)
             {
                 Console.WriteLine("No assemblies in base APK, trying arm64 split APK");
                 store = new AssemblyStoreExplorer(GameApkTool.Arm64ApkPath, keepStoreInMemory: true);
             }
+            if (store.Assemblies.Count == 0)
+                throw new InvalidOperationException("No Stardew Valley assemblies found in installed APK.");
             foreach (var asm in store.Assemblies)
             {
                 asm.ExtractImage(assembliesOutputDirPath);

@@ -33,6 +33,7 @@ internal static class NativeLibManager
         catch (Exception ex)
         {
             ErrorDialogTool.Show(ex);
+            throw;
         }
     }
 }

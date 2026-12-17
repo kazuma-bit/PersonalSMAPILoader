@@ -20,9 +20,12 @@ internal static class StardewGameRewriter
     {
         return ModuleDefinition.ReadModule(stream, MonoCecilReaderConfig);
     }
-    public static AssemblyDefinition ReadAssembly(Stream stream)
+    public static AssemblyDefinition ReadAssembly(Stream stream, IAssemblyResolver resolver = null)
     {
-        return AssemblyDefinition.ReadAssembly(stream, MonoCecilReaderConfig);
+        var readerParams = resolver is null
+            ? MonoCecilReaderConfig
+            : new ReaderParameters { AssemblyResolver = resolver };
+        return AssemblyDefinition.ReadAssembly(stream, readerParams);
     }
     public static void Rewrite(AssemblyDefinition assemblyDefinition)
     {
@@ -44,6 +47,11 @@ internal static class StardewGameRewriter
         {
             Console.WriteLine(ex);
             ErrorDialogTool.Show(ex);
+            throw;
+        }
+        finally
+        {
+            StardewRewriterTool.Reset();
         }
     }
 }

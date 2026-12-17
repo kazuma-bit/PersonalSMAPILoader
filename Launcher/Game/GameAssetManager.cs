@@ -67,19 +67,20 @@ static class GameAssetManager
             var externalAssetsDir = Path.Combine(FileTool.ExternalFilesDir, StardewAssetFolderName);
             foreach (ZipArchiveEntry entry in apkArchive.Entries)
             {
-                if (entry.FullName.StartsWith("assets/Content") == false)
+                if (!entry.FullName.StartsWith("assets/Content/", StringComparison.Ordinal)
+                    || FileTool.IsEntryDirectory(entry))
                     continue;
 
                 //Console.WriteLine($"- {entry.FullName} ({entry.Length} bytes), date: {entry.LastWriteTime}");
 
-                var destFilePath = Path.Combine(externalAssetsDir, entry.FullName.Replace("assets/", ""));
+                var destFilePath = Path.Combine(externalAssetsDir, entry.FullName["assets/".Length..]);
                 var destFolderFullPath = Path.GetDirectoryName(destFilePath);
                 if (Directory.Exists(destFolderFullPath) == false)
                 {
                     Directory.CreateDirectory(destFolderFullPath);
                 }
                 using var entryStream = entry.Open();
-                using var destFileStream = new FileStream(destFilePath, FileMode.Create, FileAccess.ReadWrite);
+                using var destFileStream = new FileStream(destFilePath, FileMode.Create, FileAccess.Write);
                 entryStream.CopyTo(destFileStream);
             }
         }
